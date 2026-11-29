@@ -337,7 +337,14 @@ pub fn rods(world: &World, character: &CharacterData) -> Vec<Rod> {
     rods
 }
 
-/// Whether a rod of this kind takes a bait of this kind: lures go on spinning rods.
+/// Whether a rod of this kind takes a bait of this kind: lures go on spinning
+/// rods and nothing else does.
+///
+/// The client's own `BagTypes` table says so: «10 - наживка биологическая для
+/// поплавочной и донной удочки, 11 - наживка имитационная для поплавочной и
+/// донной удочки, 12 - блесна», and its spinning tab (bag 11) holds only the
+/// rod, the leader and lures. So живец goes on a float or bottom rig, never on
+/// a spinning rod, however often the guides name it for a predator.
 pub fn takes(rod_kind: i32, bait_kind: i32) -> bool {
     (bait_kind == LURES) == (rod_kind == SPINNING_ROD)
 }
@@ -448,7 +455,18 @@ pub fn forecast(world: &World, character: &CharacterData, spot: Spot, bait: i32,
     let max_grams = tackle.server;
     let settings = &world.settings;
     let Spot { base, location, depth, bottom, night } = spot;
-    let attempt = Cast { base, location, bait: Some(bait), max_grams, depth, bottom, night };
+    // The advisor answers for a spot, not for a cast, so it knows of no
+    // groundbait: what it shows is the bite without any.
+    let attempt = Cast {
+        base,
+        location,
+        bait: Some(bait),
+        max_grams,
+        depth,
+        bottom,
+        night,
+        fed: crate::game::groundbait::Fed::nothing(),
+    };
 
     let per_level = &settings.reputation.per_level;
     let education = perks::effects_for(settings, &world.catalog, character).experience

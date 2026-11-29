@@ -318,10 +318,16 @@ enum Worn {
     Gone,
 }
 
-/// Spends `uses` of a piece's durability. A stack wears its top piece and loses
-/// that one at zero, so a lot of five lasts five times as long as one.
-fn worn(durability: f32, count: i32, uses: i32) -> Worn {
-    let left = durability - uses as f32;
+/// Spends `uses` of a piece's durability, `step` of it each. A stack wears its
+/// top piece and loses that one at zero, so a lot of five lasts five times as
+/// long as one.
+///
+/// The step is the item's own `iznos`, and the client's `BagTypes` table says
+/// what it is for: «10 - наживка биологическая (износ 1), 11 - наживка
+/// имитационная (износ 0.1)». So an imitation worm of `defDur` 5 and `iznos`
+/// 0,05 is good for a hundred fish, not for five.
+fn worn(durability: f32, count: i32, uses: i32, step: f32) -> Worn {
+    let left = durability - uses as f32 * step;
     if left > 0.0 {
         return Worn::Left(left);
     }
@@ -332,8 +338,12 @@ async fn wear_down(conn: &Conn, player: &mut Player, id: i64, uses: i32) -> Resu
     let Some(item) = player.data.items.iter().find(|item| item.id == id) else {
         return Ok(());
     };
-    let fresh = conn.world.catalog.get(item.template).map_or(1.0, |template| template.durability);
-    let outcome = worn(item.durability, item.count, uses);
+    let template = conn.world.catalog.get(item.template);
+    let fresh = template.map_or(1.0, |template| template.durability);
+    // A thing that wears with no step would never wear out.
+    let step = template.map_or(1.0, |template| template.wear as f32);
+    let step = if step > 0.0 { step } else { 1.0 };
+    let outcome = worn(item.durability, item.count, uses, step);
     let Some(item) = player.data.items.iter_mut().find(|item| item.id == id) else {
         return Ok(());
     };
@@ -902,13 +912,18 @@ mod tests {
 
     #[test]
     fn a_wearing_bait_is_spent_a_use_at_a_time() {
-        // Червь имитация: five uses, and the client shows them as 5/5.
-        assert_eq!(worn(5.0, 1, 1), Worn::Left(4.0));
-        assert_eq!(worn(1.0, 1, 1), Worn::Gone);
+        // Бойл жёлтый: defDur 10, iznos 0,8 — twelve fish, and the client
+        // shows what is left as 10/10.
+        assert_eq!(worn(10.0, 1, 1, 0.8), Worn::Left(9.2));
+        assert_eq!(worn(0.8, 1, 1, 0.8), Worn::Gone);
+        // Червь имитация: defDur 5 and iznos 0,05 is a hundred fish, so one
+        // of them is a twentieth of the piece.
+        assert_eq!(worn(5.0, 1, 1, 0.05), Worn::Left(4.95));
+        assert_eq!(worn(0.05, 1, 1, 0.05), Worn::Gone);
         // A lot of three: the worn-out one goes and the next starts whole.
-        assert_eq!(worn(1.0, 3, 1), Worn::NextPiece(2));
+        assert_eq!(worn(1.0, 3, 1, 1.0), Worn::NextPiece(2));
         // More uses at once than are left still only costs that piece.
-        assert_eq!(worn(2.0, 2, 5), Worn::NextPiece(1));
+        assert_eq!(worn(2.0, 2, 5, 1.0), Worn::NextPiece(1));
     }
 
     fn held(id: i64, cell: i32, template: i32) -> ItemEntry {

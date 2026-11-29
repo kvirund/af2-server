@@ -260,6 +260,18 @@ pub fn reward_catch(settings: &VitalsSettings, player: &mut Player, grams: i32) 
     }
 }
 
+/// The effect using a thing of this kind switches on, which holds back the
+/// next one of the same kind: «Сытость» after food, «Отсутствие жажды» after a
+/// drink, «Интоксикация» after medicine (icons 23-25).
+fn guard_of(kind: i32) -> Option<i32> {
+    match kind {
+        FOOD_KIND => Some(effects::SATIETY),
+        DRINK_KIND => Some(effects::NO_THIRST),
+        MEDICINE_KIND => Some(effects::INTOXICATION),
+        _ => None,
+    }
+}
+
 /// What each of the three `basePar` numbers changes, as the item's tooltip says.
 fn targets(kind: i32) -> Option<[usize; 3]> {
     match kind {
@@ -303,10 +315,18 @@ pub async fn use_item(session: &mut Session, message: &AfcMessage) -> Result<Out
         return Ok(Outcome::Unanswered);
     };
 
+    // The icons say what the three effects do to the next helping: «Эффекты
+    // пищи снижены на [X]% а доп. эффекты не применяются». So a second meal
+    // straight after the first fills the scales less and gives no bonuses at
+    // all, and the full helping is worth waiting for.
+    let guard = guard_of(kind);
+    let held_back = guard.map_or(0, |effect| effects::percent(&player.data, effect));
+    let share = 1.0 - (held_back as f32 / 100.0).clamp(0.0, 1.0);
+
     let limits = limits(settings, &conn.world.catalog, &player.data);
     if let Some(vitals) = player.data.vitals.as_mut() {
         for (target, change) in changes {
-            vitals.values[target] += change;
+            vitals.values[target] += change * share;
         }
         keep_in_range(&limits, vitals);
     }
@@ -322,18 +342,68 @@ pub async fn use_item(session: &mut Session, message: &AfcMessage) -> Result<Out
     // The client lists it in the tooltip under «Эффекты при использовании», and
     // until now the server threw it away, so food only filled the scales.
     let xml = conn.world.catalog.get(template).map(|item| item.xml.clone()).unwrap_or_default();
-    for (effect, force, seconds) in effects::of_item(&xml) {
-        if let Some(told) = effects::start(conn, player, effect, force, seconds).await? {
-            chat::system(conn, &told).await?;
+    if held_back == 0 {
+        for (effect, force, seconds) in effects::of_item(&xml) {
+            if let Some(told) = effects::start(conn, player, effect, force, seconds).await? {
+                chat::system(conn, &told).await?;
+            }
+        }
+    } else if !effects::of_item(&xml).is_empty() {
+        chat::system(conn, "Ещё не прошло — эффекты этой порции не подействовали.").await?;
+    }
+    if let Some(effect) = guard {
+        let (percent, minutes) = (settings.vitals.after_use_percent, settings.vitals.after_use_minutes);
+        if percent > 0 && minutes > 0 {
+            effects::start(conn, player, effect, percent, minutes * 60).await?;
         }
     }
-    conn.log(&format!("   -> 1000 used item {template}"));
+    conn.log(&format!(
+        "   -> 1000 used item {template}{}",
+        if held_back > 0 { format!(", held back by {held_back}%") } else { String::new() }
+    ));
     Ok(Outcome::Answered)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::CatalogItem;
+    use crate::game::probe::Probe;
+    use crate::storage::ItemEntry;
+
+    /// Bread of its own, with a timed bonus like the soups carry.
+    fn bread() -> CatalogItem {
+        let xml = r#"<wpn_add><base><wtype>21</wtype><basePar>40/10/0</basePar><defDur>1</defDur></base><use_effect><effect id="19" value="8/0/0" time="3600" /></use_effect></wpn_add>"#;
+        CatalogItem { id: 9001, kind: FOOD_KIND, xml: xml.to_owned(), stacks: false, ..Default::default() }
+    }
+
+    /// «Сытость»: «Эффекты пищи снижены на [X]% а доп. эффекты не применяются».
+    #[tokio::test]
+    async fn a_second_helping_straight_away_is_held_back() {
+        let mut game = Probe::with_catalog(vec![bread()]).await;
+        let piece = |id| ItemEntry { id, bag: 4, cell: id as i32, count: 1, durability: 1.0, template: 9001, param: 0, parts: [0; 4] };
+        let empty = Vitals { values: [100.0, 0.0, 100.0, 0.0, 100.0], work_points: 0.0 };
+        game.enter(CharacterData { level: 10, base: 1, items: vec![piece(1), piece(2)], vitals: Some(empty), ..Default::default() })
+            .await;
+
+        let mut w = AfcWriter::new();
+        w.int64(1);
+        assert_eq!(game.client(msg::ITEM_USE, w.finish()).await, Outcome::Answered);
+        let player = game.session.player.as_ref().expect("in the game");
+        // The whole helping, and the bonus it carries.
+        assert_eq!(player.data.vitals.as_ref().unwrap().values[FOOD], 40.0);
+        assert_eq!(effects::percent(&player.data, effects::REGENERATION), 8);
+        let full = effects::percent(&player.data, effects::SATIETY);
+        assert_eq!(full, game.session.conn.world.settings.vitals.after_use_percent);
+
+        let mut w = AfcWriter::new();
+        w.int64(2);
+        assert_eq!(game.client(msg::ITEM_USE, w.finish()).await, Outcome::Answered);
+        let player = game.session.player.as_ref().expect("in the game");
+        // Half of it this time, by the shipped 50%, and «Сытость» holds.
+        assert_eq!(player.data.vitals.as_ref().unwrap().values[FOOD], 40.0 + 40.0 * (1.0 - full as f32 / 100.0));
+        assert_eq!(effects::percent(&player.data, effects::SATIETY), full);
+    }
 
     fn settings() -> VitalsSettings {
         VitalsSettings {
@@ -358,6 +428,8 @@ mod tests {
             radiation: Default::default(),
             aggression: Default::default(),
             environment_hunger_percent: 1.0,
+            after_use_percent: 50,
+            after_use_minutes: 20,
         }
     }
 

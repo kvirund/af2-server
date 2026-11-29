@@ -16,6 +16,7 @@ pub mod advisor;
 pub mod fishing;
 mod fridge;
 mod generator;
+mod groundbait;
 mod gathering;
 pub mod inventory;
 mod loot;
@@ -146,6 +147,9 @@ pub struct Player {
     pub dead: bool,
     /// The last cast at each location this session, for the web pages.
     pub casts: BTreeMap<i32, LastCast>,
+    /// Groundbait thrown this session, each ball where it fell: «действие
+    /// работает пока ты в игре и на этой базе».
+    pub fed: Vec<groundbait::Ball>,
     /// When the character entered the game, Unix seconds.
     pub entered_at: i64,
 }
@@ -186,6 +190,7 @@ impl Player {
             icons: BTreeMap::new(),
             dead: false,
             casts: BTreeMap::new(),
+            fed: Vec::new(),
             entered_at: chrono::Utc::now().timestamp(),
         }
     }
@@ -264,6 +269,7 @@ pub async fn handle(session: &mut Session, message: &AfcMessage) -> Result<Outco
         }
 
         msg::BITE => fishing::bite(session, message).await,
+        msg::GROUNDBAIT => groundbait::thrown(session, message).await,
         msg::FISH_LANDED => fishing::landed(session, message).await,
         msg::FISH_KEPT | msg::FISH_KEPT_ALT => fishing::kept(session, message).await,
 

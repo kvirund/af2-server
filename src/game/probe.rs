@@ -12,7 +12,7 @@ use tokio::sync::{Notify, mpsc};
 
 use super::{Account, Conn, Outcome, Session};
 use crate::afc::{AfcMessage, AfcWriter};
-use crate::config::{Catalog, FishTable, Settings};
+use crate::config::{Catalog, CatalogItem, FishTable, Settings};
 use crate::photon::{self, Value};
 use crate::storage::{CharacterData, SqliteStorage, Storage};
 use crate::world::{AdminJob, Log, World, Worlds};
@@ -38,12 +38,17 @@ impl Probe {
     /// A logged-in session with an empty world: no items in the catalogue and
     /// no fish, which is all most tests need beside the bases.
     pub async fn new() -> Self {
+        Self::with_catalog(Vec::new()).await
+    }
+
+    /// The same with these items in the catalogue, for a test that uses one.
+    pub async fn with_catalog(items: Vec<CatalogItem>) -> Self {
         let store = SqliteStorage::in_memory().await.expect("a database in memory");
         let account = store.account_for("probe").await.expect("an account");
         let world = World::new(
             shipped_settings(),
             FishTable::for_tests(Vec::new(), 0),
-            Catalog::new(Vec::new()),
+            Catalog::new(items),
             Vec::new(),
             Arc::new(store),
             Arc::new(Log::new(None)),
@@ -101,6 +106,13 @@ pub fn ints(sent: &[(i32, Vec<u8>)], id: i32, count: usize) -> Vec<i32> {
     let payload = last(sent, id);
     let mut r = crate::afc::AfcReader::new(&payload);
     (0..count).map(|_| r.int32().expect("another int in the payload")).collect()
+}
+
+/// The first `count` floats of the last message with this id.
+pub fn singles(sent: &[(i32, Vec<u8>)], id: i32, count: usize) -> Vec<f32> {
+    let payload = last(sent, id);
+    let mut r = crate::afc::AfcReader::new(&payload);
+    (0..count).map(|_| r.single().expect("another float in the payload")).collect()
 }
 
 /// The payload of the last message with this id.

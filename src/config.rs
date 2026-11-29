@@ -224,6 +224,13 @@ pub struct VitalsSettings {
     /// and aggressive environment that gets through the suit.
     #[serde(default)]
     pub environment_hunger_percent: f32,
+    /// «Сытость», «Интоксикация» and «Отсутствие жажды»: how much weaker the
+    /// next helping of the same kind is, and for how long. Invented numbers:
+    /// the icons say there is a percent and nothing says what it is.
+    #[serde(default)]
+    pub after_use_percent: i32,
+    #[serde(default)]
+    pub after_use_minutes: i64,
 }
 
 #[derive(Default, Debug, Deserialize)]
@@ -445,6 +452,8 @@ pub struct Settings {
     /// From `config/gathering.json`; without that file nothing can be gathered.
     #[serde(skip)]
     pub gathering: GatheringSettings,
+    #[serde(default)]
+    pub groundbait: GroundbaitSettings,
     pub skills: SkillSettings,
     pub doctor: DoctorSettings,
     pub fridge: FridgeSettings,
@@ -1218,6 +1227,49 @@ impl FishTable {
         Self {
             species: species.into_iter().map(|s| (s.id, s)).collect(),
             by_location: HashMap::from([(location, ids)]),
+        }
+    }
+}
+
+/// Прикормка. The numbers that are in the update's own announcement are its
+/// own: one ball of 100 g, a life of fifteen to thirty minutes, three metres
+/// around, one ball a throw by hand. How much a ball helps the bite, how much a
+/// feeder spends and how many balls one place keeps are invented.
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GroundbaitSettings {
+    /// Item kinds a ball can be made of: 37 сухой прикорм, 38 готовый прикорм.
+    pub kinds: Vec<i32>,
+    pub radius_meters: f64,
+    pub minutes: i64,
+    /// What one fresh ball adds to the bite chance, and the most all of them
+    /// together can add.
+    pub bonus_per_ball: f64,
+    pub max_bonus: f64,
+    /// What a fed spot does for the fish and the baits its mix names.
+    pub species_bonus: f64,
+    pub bait_bonus: f64,
+    /// Balls a feeder cast spends, and the window a recast counts as topping
+    /// the same feeder up rather than filling it anew.
+    pub feeder_balls: i32,
+    pub recharge_seconds: i64,
+    /// Balls one character's spots keep at once.
+    pub most_balls: usize,
+}
+
+impl Default for GroundbaitSettings {
+    fn default() -> Self {
+        Self {
+            kinds: vec![37, 38],
+            radius_meters: 3.0,
+            minutes: 20,
+            bonus_per_ball: 0.15,
+            max_bonus: 0.6,
+            species_bonus: 2.0,
+            bait_bonus: 1.5,
+            feeder_balls: 2,
+            recharge_seconds: 60,
+            most_balls: 30,
         }
     }
 }

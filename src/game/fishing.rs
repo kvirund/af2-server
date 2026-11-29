@@ -12,7 +12,7 @@ use rand::random;
 
 use std::collections::BTreeMap;
 
-use super::{Bite, LastCast, Outcome, Session, active, board, cards, character, chat, deeds, effects, quests, rating, tournaments, keepnet, inventory, loot, reputation, travel, vip, vitals, perks};
+use super::{Bite, LastCast, Outcome, Session, active, board, cards, character, chat, deeds, effects, groundbait, quests, rating, tournaments, keepnet, inventory, loot, reputation, travel, vip, vitals, perks};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{FishTable, FishingSettings, ProgressionSettings, Settings, Species, TraitSettings};
 use crate::storage::CharacterData;
@@ -23,8 +23,10 @@ use crate::storage::{CaughtFish, ItemEntry, Record, UNKNOWN_BAIT};
 pub const TROPHY_CLASS: i32 = 2;
 pub const LARGE_CLASS: i32 = 1;
 
-/// Rod, two three-double vectors.
-const DEPTH_OFFSET: usize = 4 + 24 + 24;
+/// The bite request opens with the rod and two three-double vectors. The first
+/// of them is the bait's own place in the water, in the client's metres, and
+/// the depth follows both; the second the server has no use for.
+const SECOND_VECTOR: usize = 24;
 /// Smallest fish, in grams, for each bait size class: the second number of the
 /// item's `basePar`, rounded. Straight out of the client, which keeps the table
 /// in a switch of its own and reaches it with that very number — class 0 holds
@@ -83,6 +85,8 @@ pub struct Cast {
     pub depth: f64,
     pub bottom: f64,
     pub night: bool,
+    /// What the groundbait where the bait lies comes to.
+    pub fed: groundbait::Fed,
 }
 
 /// What one bite request can bring: the chance, and the species with their weights.
@@ -107,12 +111,19 @@ pub fn odds<'a>(world: &'a World, character: &CharacterData, cast: &Cast) -> Odd
     let mut options = candidates(&world.fish, settings, cast.location, &conditions);
     for (species, weight) in &mut options {
         *weight *= cards::bite_factor(&all.mastery, &character.catches, species.id);
+        // The fish a groundbait names gather where it lies.
+        if cast.fed.species.contains(&species.id) {
+            *weight *= all.groundbait.species_bonus;
+        }
     }
     let total: f64 = options.iter().map(|(_, weight)| weight).sum();
     let chance = settings.bite_chance * (total / settings.full_bite_weight).min(1.0);
     let chance = attracted(settings, chance, bait_item.map_or(1.0, |item| attractiveness(&item.xml)));
     let levels = perks::levels(all, &world.catalog, character);
-    let chance = (chance * lure_bonus(all, &levels, bait_item.map(|item| item.xml.as_str()))).min(1.0);
+    let chance = chance * lure_bonus(all, &levels, bait_item.map(|item| item.xml.as_str()));
+    // Прикормка: what lies at the spot, and more of it for the bait the mix names.
+    let fed = cast.fed.factor * if cast.bait.is_some_and(|bait| cast.fed.baits.contains(&bait)) { all.groundbait.bait_bonus } else { 1.0 };
+    let chance = (chance * fed).min(1.0);
     let luck_percent = all.reputation.per_level.luck_percent;
     let luck = perks::effects_for(all, &world.catalog, character).trophy
         * reputation::base_bonus_at(all, character, cast.base, luck_percent);
@@ -385,7 +396,11 @@ pub(super) fn roll_weight(settings: &FishingSettings, species: &Species, depth: 
 pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
     let mut r = message.reader();
     let rod = r.int32()?;
-    r.skip(DEPTH_OFFSET - 4)?;
+    let at = (r.double()?, {
+        r.double()?;
+        r.double()?
+    });
+    r.skip(SECOND_VECTOR)?;
     let depth = f64::from(r.single()?);
     let bottom = f64::from(r.single()?);
     let bait_id = r.int64()?;
@@ -417,8 +432,19 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     }
     let max_grams = tackle_limit(&|item| test_of(world, item), &player.data.items, bait_id, settings.tackle_weight_factor);
     let base = travel::current_base(&world.settings, player);
-    let cast = Cast { base, location: player.location, bait, max_grams, depth, bottom, night: is_night(settings) };
-    player.casts.insert(player.location, LastCast { depth, bottom, bait: bait.unwrap_or(0), at: chrono::Utc::now().timestamp() });
+    let now = chrono::Utc::now().timestamp();
+    player.fed.retain(|ball| ball.until > now);
+    let fed = groundbait::fed_at(
+        &world.settings.groundbait,
+        &world.catalog,
+        &player.fed,
+        base,
+        player.location,
+        at,
+        now,
+    );
+    let cast = Cast { base, location: player.location, bait, max_grams, depth, bottom, night: is_night(settings), fed };
+    player.casts.insert(player.location, LastCast { depth, bottom, bait: bait.unwrap_or(0), at: now });
     let Odds { chance, options, total, luck, .. } = odds(world, &player.data, &cast);
 
     let mut w = AfcWriter::new();

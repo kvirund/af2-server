@@ -165,6 +165,8 @@ pub const TASK_UPDATES: i32 = 680;
 pub const FISH_SWAP_KEEPNETS: i32 = 285;
 pub const FISH_RELEASE: i32 = 286;
 pub const REFINE: i32 = 290;
+/// C→S a ball of groundbait is in the water; S→C how much lies there.
+pub const GROUNDBAIT: i32 = 1112;
 pub const BITE: i32 = 1120;
 pub const FISH_LANDED: i32 = 1130;
 pub const FISH_KEPT: i32 = 1135;

@@ -113,6 +113,10 @@ impl<'a> AfcReader<'a> {
         Ok(f32::from_le_bytes(self.array()?))
     }
 
+    pub fn double(&mut self) -> Result<f64> {
+        Ok(f64::from_le_bytes(self.array()?))
+    }
+
     /// An `i16` length followed by that many UTF-8 bytes.
     pub fn string(&mut self) -> Result<String> {
         let len = i16::from_le_bytes(self.array()?).max(0) as usize;

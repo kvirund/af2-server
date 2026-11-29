@@ -18,6 +18,14 @@ use crate::storage::CharacterData;
 pub const REGENERATION: i32 = 19;
 /// «Обучение +[X]%»: X percent more experience for a fish.
 pub const EDUCATION: i32 = 21;
+/// «Сытость»: «Вы не хотите есть. Эффекты пищи снижены на [X]% а доп. эффекты
+/// не применяются» — one of the three that follow using food, drink and
+/// medicine and hold the next one of that kind back.
+pub const SATIETY: i32 = 23;
+/// «Интоксикация»: the same for medicine.
+pub const INTOXICATION: i32 = 24;
+/// «Отсутствие жажды»: the same for drink.
+pub const NO_THIRST: i32 = 25;
 /// «Изучение навыков»: X percent more of that experience into the skill on
 /// study (the guide: baked corn gives 10%, roast 25%).
 pub const SKILL_LEARNING: i32 = 27;
@@ -26,7 +34,8 @@ pub const STAMINA_REGENERATION: i32 = 28;
 /// The VIP icon; as an effect it is a short patent.
 pub const VIP: i32 = 20;
 /// Effects the server keeps; any other an item names is only logged.
-const KEPT: [i32; 4] = [REGENERATION, EDUCATION, SKILL_LEARNING, STAMINA_REGENERATION];
+const KEPT: [i32; 7] =
+    [REGENERATION, EDUCATION, SKILL_LEARNING, STAMINA_REGENERATION, SATIETY, INTOXICATION, NO_THIRST];
 
 fn until_key(effect: i32) -> String {
     format!("effect_{effect}_until")
@@ -49,6 +58,11 @@ fn force_at(character: &CharacterData, effect: i32, now: i64) -> Option<i32> {
 /// 1 plus the percent of «Обучение» while it lasts.
 pub fn education(character: &CharacterData) -> f64 {
     force_at(character, EDUCATION, now_seconds()).map_or(1.0, |percent| 1.0 + f64::from(percent) / 100.0)
+}
+
+/// The percent an effect holds while it lasts, 0 when it is not on.
+pub fn percent(character: &CharacterData, effect: i32) -> i32 {
+    force_at(character, effect, now_seconds()).unwrap_or(0)
 }
 
 /// 1 plus the percent of «Изучение навыков» while it lasts.
@@ -92,6 +106,9 @@ fn attribute<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
 fn told(effect: i32, force: i32) -> String {
     match effect {
         REGENERATION => format!("«Регенерация»: +{force} жизни в секунду"),
+        SATIETY => format!("«Сытость»: пища действует на {force}% слабее"),
+        INTOXICATION => format!("«Интоксикация»: медикаменты действуют на {force}% слабее"),
+        NO_THIRST => format!("«Отсутствие жажды»: напитки действуют на {force}% слабее"),
         EDUCATION => format!("«Обучение +{force}%»"),
         SKILL_LEARNING => format!("«Изучение навыков +{force}%»"),
         STAMINA_REGENERATION => format!("«Регенерация выносливости»: +{force} в секунду"),
