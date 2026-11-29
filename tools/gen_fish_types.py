@@ -3,9 +3,14 @@
 The client keeps the list of fish types in `fishLang.txt`, section `[TYPES]`:
 1 Мирная, 2 Хищная, 4 Карповая, 15 Мелкая, 20 Донная and so on. Which fish
 carries which of them lived on the original server, but the game showed them on
-the fish's card, and the guide "Водоёмы, обитатели, наживки, ресурсы" lists them
-under every fish. So the names come from the client and the lists from the
-guide.
+the fish's card, and two guides wrote them down. So the names come from the
+client and the lists from the guides:
+
+  "Водоёмы, обитатели, наживки, ресурсы" puts them one a line under every fish;
+  "Клевалка от Элиаса" puts them on the fish's own line, separated by commas.
+
+What the two say is taken together. Where Элиас writes «Пока без свойств», the
+fish really had none.
 
 The server needs them for `klevprop`: hooks, floats, lines, feeders, lures and
 groundbait all name the types of fish they pull in or scare off.
@@ -14,7 +19,7 @@ Run it after tools/gen_fish.py, which writes everything else:
 
   python tools/gen_fish_types.py guides/steam-guide-922250351.txt \
       "<game>/AFCGame_Data/StreamingAssets/Localization/Russian/fishLang.txt" \
-      config/fish.json
+      config/fish.json guides/steam-guide-1102257736.txt
 
 It rewrites the `types` of each species in place and leaves the rest of the
 file alone, so it is safe to run again.
@@ -22,6 +27,7 @@ file alone, so it is safe to run again.
 import json, re, sys
 
 guide_path, lang_path, fish_path = sys.argv[1:4]
+chart_path = sys.argv[4] if len(sys.argv) > 4 else None
 sys.stdout.reconfigure(encoding="utf-8")
 
 
@@ -81,7 +87,9 @@ for line in lines:
         key = norm(line)
         key = ALIASES.get(key, key)
         if key in types:
-            traits_by_name.setdefault(name, set()).add(types[key])
+            # Keyed the same way as the other guide's pass below, so that what
+            # the two say is added together and not overwritten.
+            traits_by_name.setdefault(norm(name), set()).add(types[key])
         elif key != "-":
             unknown.add(line.strip())
         continue
@@ -89,6 +97,25 @@ for line in lines:
 
 fish = json.load(open(fish_path, encoding="utf-8"))
 by_name = {norm(species["name"]): species for species in fish["species"]}
+
+# The other guide, where a fish's types sit on its own line: «Амур белый
+# выносливая, крупная, промысловая, карповая, мирная». Longest name first, so
+# «Карась золотой» is not read as «Карась».
+if chart_path:
+    chart = read(chart_path)
+    names = sorted(by_name, key=len, reverse=True)
+    for line in chart.splitlines():
+        head = norm(line)
+        name = next((one for one in names if head.startswith(one)), None)
+        if name is None:
+            continue
+        rest = head[len(name):].lstrip(" -—:")
+        # «Пока без свойств (мутант)» keeps its one type in brackets.
+        for word in re.split(r"[,;()]", rest):
+            key = ALIASES.get(norm(word), norm(word))
+            if key in types:
+                traits_by_name.setdefault(name, set()).add(types[key])
+
 filled, missing = 0, []
 for name, found in sorted(traits_by_name.items()):
     species = by_name.get(norm(name))
@@ -124,7 +151,7 @@ out.append("  }\n}")
 with open(fish_path, "w", encoding="utf-8", newline="\r\n") as handle:
     handle.write("\n".join(out) + "\n")
 
-print(f"{filled} species got their types, {len(missing)} left without any")
+print(f"{filled} of {len(fish['species'])} species got their types, {len(missing)} left without any")
 if missing:
     print("  no traits in the guide:", ", ".join(missing))
 if unknown:
