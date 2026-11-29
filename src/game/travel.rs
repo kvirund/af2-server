@@ -92,13 +92,11 @@ pub async fn go(session: &mut Session, message: &AfcMessage) -> Result<Outcome> 
         conn.log(&format!("   -> 21 travel to base {base} cost {cost}"));
     }
 
-    // 150 for every arrival, the starting base included. It carries the base's
-    // locations, which the client needs before it loads one, but it also sets
-    // the base the client thinks it is on — and skipping it for the starting
-    // base left the two sides to drift apart: the client fell back to Убежище
-    // on its own map while the server still had the base travelled from, so the
-    // map showed the wrong locations and NPCs answered with another base's
-    // dialog (ticket #4).
+    // 150 for every arrival, the starting base included: it carries the base's
+    // locations, which the client needs before it loads one, and it resets the
+    // location the client thinks it is at. Skipping it for the starting base
+    // left the map showing another base's locations (ticket #4). The base
+    // itself the client takes from the 160 below.
     send_base_details(conn, base).await?;
 
     moved_to(player, base, location);
@@ -117,7 +115,7 @@ pub async fn go(session: &mut Session, message: &AfcMessage) -> Result<Outcome> 
 }
 
 /// Moves the character without asking the client first (trip items). Location
-/// 0 is the base itself: 150 and 151 as from the map's button; any other goes
+/// 0 is the base itself: 150 and 160 as from the map's button; any other goes
 /// as an arrival, 158 and 160, at spawn point 0, which the client sends itself.
 pub async fn teleport(conn: &Conn, player: &mut Player, base: i32, location: i32) -> Result<()> {
     if location != BASE_LOCATION && destination(conn, base, location).is_none() {
@@ -255,6 +253,48 @@ pub async fn options(session: &mut Session, message: &AfcMessage) -> Result<Outc
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::game::probe::{self, Probe};
+    use crate::storage::CharacterData;
+
+    /// Пустошь, which is not the base everyone starts at.
+    const AWAY: i32 = 3;
+
+    /// The map's own button for «на базу»: back to the base the character is
+    /// at, not to the one everyone starts at, and the client is told which one
+    /// (ticket #4).
+    #[tokio::test]
+    async fn the_map_button_brings_the_character_back_to_its_own_base() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 10, base: AWAY, ..Default::default() }).await;
+        game.sent();
+
+        assert_eq!(game.client(msg::BASE_LIST, Vec::new()).await, Outcome::Answered);
+        let sent = game.sent();
+        assert_eq!(probe::ids(&sent), vec![msg::BASE_DETAILS, msg::GO_TO_LOCATION]);
+        assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [AWAY, BASE_LOCATION]);
+    }
+
+    /// A trip item, and the way back from death, both go through `teleport`.
+    #[tokio::test]
+    async fn a_trip_to_a_base_says_which_base_and_a_trip_to_the_water_names_the_location() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 10, base: AWAY, ..Default::default() }).await;
+        game.sent();
+
+        let player = game.session.player.as_mut().expect("in the game");
+        let conn = &game.session.conn;
+        teleport(conn, player, 1, BASE_LOCATION).await.unwrap();
+        let sent = game.sent();
+        assert_eq!(probe::ids(&sent), vec![msg::BASE_DETAILS, msg::GO_TO_LOCATION]);
+        assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [1, BASE_LOCATION]);
+
+        let player = game.session.player.as_mut().expect("in the game");
+        let conn = &game.session.conn;
+        teleport(conn, player, 4, 44).await.unwrap();
+        let sent = game.sent();
+        assert_eq!(probe::ids(&sent), vec![msg::BASE_DETAILS, msg::SPAWN_POINT, msg::GO_TO_LOCATION]);
+        assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [4, 44]);
+    }
 
     fn base(locations: Vec<i32>) -> BaseSettings {
         BaseSettings { name: String::new(), min_level: 1, travel_cost: 0, locations }

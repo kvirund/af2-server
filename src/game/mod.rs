@@ -23,6 +23,8 @@ mod mail;
 pub mod keepnet;
 mod packages;
 mod panels;
+#[cfg(test)]
+pub mod probe;
 pub mod perks;
 mod quests;
 mod rating;

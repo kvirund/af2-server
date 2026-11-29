@@ -93,6 +93,15 @@ impl SqliteStorage {
         Ok(Self { pool })
     }
 
+    /// A fresh database in memory, for tests: the same schema, nothing kept.
+    #[cfg(test)]
+    pub async fn in_memory() -> Result<Self> {
+        let options = SqliteConnectOptions::new().in_memory(true);
+        let pool = SqlitePoolOptions::new().max_connections(1).connect_with(options).await?;
+        sqlx::raw_sql(include_str!("schema.sql")).execute(&pool).await?;
+        Ok(Self { pool })
+    }
+
     async fn insert_children(
         transaction: &mut Transaction<'_, Sqlite>,
         id: i64,
@@ -582,11 +591,7 @@ mod tests {
     use super::*;
 
     async fn memory_store() -> SqliteStorage {
-        let options = SqliteConnectOptions::new().in_memory(true);
-        let pool =
-            SqlitePoolOptions::new().max_connections(1).connect_with(options).await.unwrap();
-        sqlx::raw_sql(include_str!("schema.sql")).execute(&pool).await.unwrap();
-        SqliteStorage { pool }
+        SqliteStorage::in_memory().await.unwrap()
     }
 
     #[tokio::test]

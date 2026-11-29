@@ -244,6 +244,17 @@ pub fn ping_response(server_time: i32, timestamp: i32) -> Vec<u8> {
     frame
 }
 
+/// Reads back a frame [`event`] wrote: the event code and its parameters. A
+/// test reads the connection the way the client does, through the same parsing.
+#[cfg(test)]
+pub fn parse_event(frame: &[u8]) -> Result<(u8, Params)> {
+    if frame.len() <= FRAME_HEADER_LEN + 4 || frame[0] != MAGIC_MESSAGE || frame[7] != MAGIC_BODY {
+        bail!("not a Photon message frame");
+    }
+    let mut cursor = Cursor { data: &frame[FRAME_HEADER_LEN + 4..] };
+    Ok((cursor.byte()?, cursor.param_table()?))
+}
+
 pub fn event(code: u8, params: &Params) -> Vec<u8> {
     let mut body = vec![code];
     body.extend((params.len() as i16).to_be_bytes());

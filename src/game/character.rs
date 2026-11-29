@@ -248,8 +248,9 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
         ));
     }
 
-    // 150 also sets the base the client thinks it is on, so this is the base
-    // the character was left on, not the one everyone starts at.
+    // The base the character was left on, not the one everyone starts at: it
+    // goes into 150 (its locations), into the character's own details and, last
+    // of all, into 160, which is what actually puts the client on it.
     let base = travel::current_base(&world.settings, player);
     travel::send_base_list(&session.conn).await?;
     travel::send_base_details(&session.conn, base).await?;
@@ -397,6 +398,52 @@ pub async fn send_money(conn: &Conn, player: &Player, change: i64) -> Result<()>
 mod tests {
     use super::*;
     use crate::config::ProgressionSettings;
+    use crate::game::probe::{self, Probe};
+
+    /// Ticket #4: entering the world, the client stood on the base it had from
+    /// before while the server had the character somewhere else — one base's
+    /// map over another's scene. The base reaches the client in 160 and in
+    /// nothing else of what entry sends, so this reads it back out of 160.
+    #[tokio::test]
+    async fn entering_the_world_stands_the_character_on_the_base_it_left() {
+        let mut game = Probe::new().await;
+        // Left the game on Пустошь, which is not where everyone starts.
+        let left_on = 3;
+        let outcome = game.enter(CharacterData { level: 10, base: left_on, ..Default::default() }).await;
+        assert_eq!(outcome, Outcome::Answered);
+
+        let sent = game.sent();
+        let ids = probe::ids(&sent);
+        // The catalogue of bases, then the one base, then the character.
+        let order = |id| ids.iter().position(|sent| *sent == id).unwrap_or_else(|| panic!("no {id} sent"));
+        assert!(order(msg::BASE_LIST) < order(msg::BASE_DETAILS));
+        assert!(order(msg::BASE_DETAILS) < order(msg::CHARACTER_DETAILS));
+        // 151 loads the scene without saying which base: it is not enough, and
+        // the server sends it nowhere.
+        assert!(!ids.contains(&151), "entry sent 151: {ids:?}");
+
+        // Last of all, 160: the base, and location 0 for standing on it.
+        assert_eq!(ids.last(), Some(&msg::GO_TO_LOCATION));
+        assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [left_on, 0]);
+        // The base in 150 and in the character's own details is the same one.
+        assert_eq!(probe::ints(&sent, msg::BASE_DETAILS, 1), [left_on]);
+        assert_eq!(details_base(&probe::last(&sent, msg::CHARACTER_DETAILS)), left_on);
+    }
+
+    /// Where `send_details` writes the base, as the client reads it.
+    fn details_base(payload: &[u8]) -> i32 {
+        let mut r = AfcReader::new(payload);
+        r.int64().unwrap();
+        r.string().unwrap();
+        for _ in 0..3 {
+            r.int32().unwrap();
+        }
+        for _ in 0..4 {
+            r.int64().unwrap();
+        }
+        r.string().unwrap();
+        r.int32().unwrap()
+    }
 
     #[test]
     fn names_follow_the_client_rule() {
