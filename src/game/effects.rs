@@ -1,9 +1,10 @@
-//! Timed effects that items switch on (`gu:addActiveEffectLUA` in their use
-//! scripts). The client draws them from its `ActiveIcons.xml`: 20 is VIP,
-//! 21 «Обучение +X%» (more experience for a fish). The character keeps the
-//! effect's end and strength among its quest values. A second use does not add
-//! up: the effect lasts until the later of the two ends, at the stronger force
-//! (the record token's description: «эффекты не суммируются»).
+//! Timed effects that items switch on: cards and packages through their use
+//! scripts (`gu:addActiveEffectLUA`), food, drink and medicine through the
+//! `<use_effect>` block of the item itself. The client draws them from its
+//! `ActiveIcons.xml`, which also names them. The character keeps the effect's
+//! end and strength among its quest values. A second use does not add up: the
+//! effect lasts until the later of the two ends, at the stronger force (the
+//! record token's description: «эффекты не суммируются»).
 
 use anyhow::Result;
 use chrono::{DateTime, Local, Utc};
@@ -13,12 +14,19 @@ use crate::afc::AfcWriter;
 use crate::messages as msg;
 use crate::storage::CharacterData;
 
+/// «Регенерация [X]»: X life a second.
+pub const REGENERATION: i32 = 19;
 /// «Обучение +[X]%»: X percent more experience for a fish.
 pub const EDUCATION: i32 = 21;
+/// «Изучение навыков»: X percent more of that experience into the skill on
+/// study (the guide: baked corn gives 10%, roast 25%).
+pub const SKILL_LEARNING: i32 = 27;
+/// «Регенерация выносливости»: X stamina a second.
+pub const STAMINA_REGENERATION: i32 = 28;
 /// The VIP icon; as an effect it is a short patent.
 pub const VIP: i32 = 20;
-/// Effects the server keeps; any other the scripts name is only logged.
-const KEPT: [i32; 1] = [EDUCATION];
+/// Effects the server keeps; any other an item names is only logged.
+const KEPT: [i32; 4] = [REGENERATION, EDUCATION, SKILL_LEARNING, STAMINA_REGENERATION];
 
 fn until_key(effect: i32) -> String {
     format!("effect_{effect}_until")
@@ -41,6 +49,54 @@ fn force_at(character: &CharacterData, effect: i32, now: i64) -> Option<i32> {
 /// 1 plus the percent of «Обучение» while it lasts.
 pub fn education(character: &CharacterData) -> f64 {
     force_at(character, EDUCATION, now_seconds()).map_or(1.0, |percent| 1.0 + f64::from(percent) / 100.0)
+}
+
+/// 1 plus the percent of «Изучение навыков» while it lasts.
+pub fn skill_learning(character: &CharacterData) -> f64 {
+    force_at(character, SKILL_LEARNING, now_seconds()).map_or(1.0, |percent| 1.0 + f64::from(percent) / 100.0)
+}
+
+/// Life and stamina a second from the two regeneration effects.
+pub fn regeneration(character: &CharacterData) -> [f32; 2] {
+    let now = now_seconds();
+    let at = |effect| force_at(character, effect, now).unwrap_or(0) as f32;
+    [at(REGENERATION), at(STAMINA_REGENERATION)]
+}
+
+/// What an item switches on when it is used: icon, force and seconds, from its
+/// `<use_effect>` block — `<effect id="19" value="8/0/0" time="3600" />`. Food
+/// and medicine carry their timed part there, the way the client's tooltip
+/// lists it under «Эффекты при использовании».
+pub fn of_item(xml: &str) -> Vec<(i32, i32, i64)> {
+    let Some(block) = xml.split_once("<use_effect>").and_then(|(_, rest)| rest.split_once("</use_effect>")) else {
+        return Vec::new();
+    };
+    block
+        .0
+        .split("<effect")
+        .skip(1)
+        .filter_map(|entry| {
+            let id = attribute(entry, "id")?.parse().ok()?;
+            let force = attribute(entry, "value")?.split('/').next()?.parse::<f64>().ok()? as i32;
+            let seconds = attribute(entry, "time")?.parse().ok()?;
+            Some((id, force, seconds))
+        })
+        .collect()
+}
+
+fn attribute<'a>(entry: &'a str, name: &str) -> Option<&'a str> {
+    entry.split_once(&format!("{name}=\""))?.1.split('"').next()
+}
+
+/// How the client's `ActiveIcons.xml` names an effect, for the chat line.
+fn told(effect: i32, force: i32) -> String {
+    match effect {
+        REGENERATION => format!("«Регенерация»: +{force} жизни в секунду"),
+        EDUCATION => format!("«Обучение +{force}%»"),
+        SKILL_LEARNING => format!("«Изучение навыков +{force}%»"),
+        STAMINA_REGENERATION => format!("«Регенерация выносливости»: +{force} в секунду"),
+        other => format!("эффект {other}"),
+    }
 }
 
 fn start_at(character: &mut CharacterData, effect: i32, force: i32, seconds: i64, now: i64) {
@@ -85,14 +141,14 @@ pub async fn start(conn: &Conn, player: &mut Player, effect: i32, force: i32, se
             vip::send_icon(conn, &player.data).await?;
             Ok(Some(format!("VIP на {minutes} мин.")))
         }
-        EDUCATION => {
+        kept if KEPT.contains(&kept) => {
             let now = now_seconds();
             start_at(&mut player.data, effect, force, seconds, now);
             conn.save(player).await?;
             let until = i64::from(player.data.quest_values[&until_key(effect)]);
             let force = player.data.quest_values[&force_key(effect)];
             send_icon(conn, effect, force, until).await?;
-            Ok(Some(format!("«Обучение +{force}%» на {minutes} мин.")))
+            Ok(Some(format!("{} на {minutes} мин.", told(effect, force))))
         }
         _ => {
             conn.log(&format!("   effect {effect} (force {force}, {seconds} s) is not kept by the server"));
@@ -104,6 +160,13 @@ pub async fn start(conn: &Conn, player: &mut Player, effect: i32, force: i32, se
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_use_effects_of_the_royal_soup() {
+        let xml = r#"<wpn_add><base><basePar>100/100/100</basePar></base><use_effect><effect id="19" value="8/0/0" time="3600" /><effect id="28" value="8/0/0" time="3600" /><effect id="21" value="30/0/0" time="3600" /></use_effect></wpn_add>"#;
+        assert_eq!(of_item(xml), vec![(19, 8, 3600), (28, 8, 3600), (21, 30, 3600)]);
+        assert!(of_item("<wpn_add><base /></wpn_add>").is_empty());
+    }
 
     #[test]
     fn education_runs_out() {

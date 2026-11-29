@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use std::collections::BTreeMap;
 
-use super::{Conn, Outcome, Player, Session, active, death, fishing, fridge, inventory, mail, perks, scripts, titles, travel};
+use super::{Conn, Outcome, Player, Session, active, chat, death, effects, fishing, fridge, inventory, mail, perks, scripts, titles, travel};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{DoctorSettings, ProgressionSettings, Settings, VitalsSettings};
 use crate::messages as msg;
@@ -80,6 +80,8 @@ struct Passing {
     radiation: f32,
     aggression: f32,
     resting: bool,
+    /// Life and stamina a second from the regeneration effects of food.
+    regeneration: [f32; 2],
 }
 
 fn advance(settings: &VitalsSettings, maxima: &[f32; COUNT], vitals: &mut Vitals, passing: &Passing) {
@@ -101,6 +103,8 @@ fn advance(settings: &VitalsSettings, maxima: &[f32; COUNT], vitals: &mut Vitals
     if passing.resting && values[FOOD] >= settings.rest_needs_food {
         values[STAMINA] += settings.rest_stamina_per_minute * minutes;
     }
+    values[LIFE] += passing.regeneration[0] * seconds;
+    values[STAMINA] += passing.regeneration[1] * seconds;
     vitals.work_points = (vitals.work_points + settings.work_points_per_minute * minutes).min(settings.max_work_points);
     keep_in_range(maxima, vitals);
 }
@@ -181,6 +185,7 @@ pub async fn tick(session: &mut Session) -> Result<()> {
         radiation: felt(levels[0], radiation),
         aggression: felt(levels[1], aggression),
         resting: player.last_active.elapsed().as_secs_f32() >= settings.vitals.rest_after_seconds,
+        regeneration: effects::regeneration(&player.data),
     };
     show_environment(conn, player, levels).await?;
     conn.world.publish(crate::world::LiveCharacter {
@@ -313,6 +318,15 @@ pub async fn use_item(session: &mut Session, message: &AfcMessage) -> Result<Out
     }
     conn.save(player).await?;
     send(conn, player).await?;
+    // The timed half of the item: regeneration, «Обучение», «Изучение навыков».
+    // The client lists it in the tooltip under «Эффекты при использовании», and
+    // until now the server threw it away, so food only filled the scales.
+    let xml = conn.world.catalog.get(template).map(|item| item.xml.clone()).unwrap_or_default();
+    for (effect, force, seconds) in effects::of_item(&xml) {
+        if let Some(told) = effects::start(conn, player, effect, force, seconds).await? {
+            chat::system(conn, &told).await?;
+        }
+    }
     conn.log(&format!("   -> 1000 used item {template}"));
     Ok(Outcome::Answered)
 }
@@ -356,7 +370,7 @@ mod tests {
 
     fn after_a_minute(start: [f32; COUNT], radiation: f32, resting: bool) -> Vitals {
         let mut vitals = vitals(start);
-        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation, aggression: 0.0, resting });
+        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation, aggression: 0.0, resting, regeneration: [0.0; 2] });
         vitals
     }
 
@@ -401,7 +415,7 @@ mod tests {
     #[test]
     fn the_environment_makes_one_hungry_and_thirsty() {
         let mut vitals = vitals([100.0; COUNT]);
-        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation: 0.0, aggression: 100.0, resting: false });
+        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation: 0.0, aggression: 100.0, resting: false, regeneration: [0.0; 2] });
         assert_eq!((vitals.values[FOOD], vitals.values[WATER]), (98.0, 98.0));
     }
 

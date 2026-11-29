@@ -42,7 +42,6 @@ pub const WALK_ON: i32 = 139;
 pub const WALKED_ON: i32 = 157;
 pub const BASE_LIST: i32 = 145;
 pub const BASE_DETAILS: i32 = 150;
-pub const LOAD_BASE: i32 = 151;
 pub const EXPERIENCE_GAINED: i32 = 155;
 pub const SPAWN_POINT: i32 = 158;
 pub const GO_TO_LOCATION: i32 = 160;

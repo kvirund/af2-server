@@ -41,6 +41,19 @@ pub async fn send_base_details(conn: &Conn, base: i32) -> Result<()> {
     conn.send(msg::BASE_DETAILS, w.finish()).await
 }
 
+/// Case 160 with location 0: puts the client on a base and loads its scene.
+///
+/// 151 only loads the scene; the base the client thinks it is on it takes from
+/// 157 and 160 and from nowhere else. So 151 alone leaves whatever base the
+/// client already had — after a login that is the one it kept from before, and
+/// the character stood in Убежище while the server had it on Пустошь, with one
+/// base's map over the other's scene (ticket #4).
+pub(super) async fn load_base(conn: &Conn, base: i32) -> Result<()> {
+    let mut w = AfcWriter::new();
+    w.int32(base).int32(BASE_LOCATION).int32(0).int32(0);
+    conn.send(msg::GO_TO_LOCATION, w.finish()).await
+}
+
 fn destination<'a>(conn: &'a Conn, base: i32, location: i32) -> Option<&'a BaseSettings> {
     conn.world.settings.bases.get(&base).filter(|info| info.locations.contains(&location))
 }
@@ -116,8 +129,8 @@ pub async fn teleport(conn: &Conn, player: &mut Player, base: i32, location: i32
     conn.save(player).await?;
     send_base_details(conn, base).await?;
     if location == BASE_LOCATION {
-        conn.send(msg::LOAD_BASE, Vec::new()).await?;
-        conn.log(&format!("   -> 150, 151 trip to base {base}"));
+        load_base(conn, base).await?;
+        conn.log(&format!("   -> 150, 160 trip to base {base}"));
         return Ok(());
     }
     let mut w = AfcWriter::new();
@@ -189,7 +202,8 @@ pub(super) fn base_of(bases: &BTreeMap<i32, BaseSettings>, location: i32) -> Opt
 }
 
 /// Client: int 0, from the map's button for the player's own base. Reply: case
-/// 150, which also resets the client's current location, then 151 to load it.
+/// 150, which also resets the client's current location, then 160 to stand on
+/// the base and load it.
 pub async fn return_to_base(session: &mut Session) -> Result<Outcome> {
     let player = active(&mut session.player)?;
     let conn = &session.conn;
@@ -203,8 +217,8 @@ pub async fn return_to_base(session: &mut Session) -> Result<Outcome> {
     player.shown_points = None;
     conn.save(player).await?;
     send_base_details(conn, base).await?;
-    conn.send(msg::LOAD_BASE, Vec::new()).await?;
-    conn.log(&format!("   -> 150, 151 back to base {base}"));
+    load_base(conn, base).await?;
+    conn.log(&format!("   -> 150, 160 back to base {base}"));
     Ok(Outcome::Answered)
 }
 

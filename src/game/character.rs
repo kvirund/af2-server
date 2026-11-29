@@ -264,8 +264,8 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     keepnet::send_all(&session.conn, player).await?;
     board::enter(&session.conn, player).await?;
     super::mail::enter(&session.conn, player).await?;
-    session.conn.send(msg::LOAD_BASE, Vec::new()).await?;
-    session.conn.log(&format!("   -> 145, 150, 100, 180, 174, 175, 151 entered as {character_id}"));
+    travel::load_base(&session.conn, base).await?;
+    session.conn.log(&format!("   -> 145, 150, 100, 180, 174, 175, 160 entered as {character_id}"));
     Ok(Outcome::Answered)
 }
 
@@ -324,13 +324,15 @@ pub async fn award_experience(conn: &Conn, player: &mut Player, experience: i32,
     let was = player.data.level;
     let reached = add_experience(&conn.world.settings.progression, &mut player.data, gained, cost);
     conn.save(player).await?;
-    skills::give(conn, player, skills::share(&conn.world.settings.skills, gained)).await?;
+    // «Изучение навыков» from food raises the share that goes into the skill.
+    let share = skills::share(&conn.world.settings.skills, gained) * effects::skill_learning(&player.data);
+    skills::give(conn, player, share).await?;
 
     let progression = &conn.world.settings.progression;
     let mut w = AfcWriter::new();
     w.int64(gained)
         .int64(player.data.experience)
-        .single(skills::share(&conn.world.settings.skills, gained) as f32)
+        .single(share as f32)
         .int64(i64::from(experience))
         .single(multiplier as f32);
     conn.send(msg::EXPERIENCE_GAINED, w.finish()).await?;
