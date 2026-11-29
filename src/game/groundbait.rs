@@ -44,7 +44,7 @@ pub struct Ball {
 }
 
 /// What the balls at a cast's spot come to.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Fed {
     /// What the bite chance is multiplied by; 1.0 when nothing is fed here.
     pub factor: f64,

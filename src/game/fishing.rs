@@ -18,7 +18,7 @@ use crate::config::{FishTable, FishingSettings, ProgressionSettings, Settings, S
 use crate::storage::CharacterData;
 use crate::world::World;
 use crate::messages as msg;
-use crate::storage::{CaughtFish, ItemEntry, Record, UNKNOWN_BAIT};
+use crate::storage::{CaughtFish, ItemEntry, Record};
 
 pub const TROPHY_CLASS: i32 = 2;
 pub const LARGE_CLASS: i32 = 1;
@@ -409,6 +409,31 @@ pub(super) fn roll_weight(settings: &FishingSettings, species: &Species, depth: 
     }
 }
 
+/// Which hook takes the fish. A bottom rig carries up to three baits, and 1120
+/// sends all three, so each one fishes on its own: a bite request rolls them in
+/// turn, from a random hook so none is favoured, and the first to take it wins.
+/// A slot the client leaves at 0, and a bait no fish of the place wants, catch
+/// nothing. Also returns the best chance of the hooks, which is what the client
+/// shows when nothing bit.
+fn hooked<'a>(
+    world: &'a World,
+    character: &CharacterData,
+    casts: &[(i64, Cast)],
+    start: usize,
+    mut roll: impl FnMut() -> f64,
+) -> (Option<(i64, Odds<'a>)>, f64) {
+    let mut best = 0.0;
+    for step in 0..casts.len() {
+        let (id, cast) = &casts[(start + step) % casts.len()];
+        let chances = odds(world, character, cast);
+        best = f64::max(best, chances.chance);
+        if !chances.options.is_empty() && roll() < chances.chance {
+            return (Some((*id, chances)), best);
+        }
+    }
+    (None, best)
+}
+
 /// Client: int rod, 2 x vec3 (doubles), float depth, float bottom, 3 x long bait
 /// item id, 7 x bool, float distance.
 ///
@@ -424,7 +449,7 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     r.skip(SECOND_VECTOR)?;
     let depth = f64::from(r.single()?);
     let bottom = f64::from(r.single()?);
-    let bait_id = r.int64()?;
+    let slots = [r.int64()?, r.int64()?, r.int64()?];
 
     let player = active(&mut session.player)?;
     let conn = &session.conn;
@@ -432,16 +457,25 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     let settings = &world.settings.fishing;
     vitals::keep_busy(player);
 
-    let bait = player.data.items.iter().find(|item| item.id == bait_id).map(|item| item.template);
-    if bait.is_none() {
+    // Every bait hanging on the rig, as the client sent them.
+    let mut rig: Vec<(i64, i32)> = Vec::new();
+    for id in slots {
+        if id == 0 || rig.iter().any(|(seen, _)| *seen == id) {
+            continue;
+        }
+        if let Some(item) = player.data.items.iter().find(|item| item.id == id) {
+            rig.push((id, item.template));
+        }
+    }
+    let Some(&(first, first_bait)) = rig.first() else {
         // The client keeps the last piece on the rod after the server used it up.
-        conn.log(&format!("   no bait: item {bait_id} is gone"));
+        conn.log(&format!("   no bait: items {slots:?} are gone"));
         let mut w = AfcWriter::new();
         w.boolean(false).single(0.0);
         conn.send(msg::BITE, w.finish()).await?;
         return Ok(Outcome::Answered);
-    }
-    if needs_match(settings, &player.data.items, bait_id) && perks::level_of(conn, player, settings.match_perk) == 0 {
+    };
+    if needs_match(settings, &player.data.items, first) && perks::level_of(conn, player, settings.match_perk) == 0 {
         if player.match_warned.is_none_or(|at| at.elapsed().as_secs() >= MATCH_WARNING_SECONDS) {
             player.match_warned = Some(std::time::Instant::now());
             chat::system(conn, "Для матчевых снастей нужен навык «Матч».").await?;
@@ -451,7 +485,7 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
         conn.send(msg::BITE, w.finish()).await?;
         return Ok(Outcome::Answered);
     }
-    let max_grams = tackle_limit(&|item| test_of(world, item), &player.data.items, bait_id, settings.tackle_weight_factor);
+    let max_grams = tackle_limit(&|item| test_of(world, item), &player.data.items, first, settings.tackle_weight_factor);
     let base = travel::current_base(&world.settings, player);
     let now = chrono::Utc::now().timestamp();
     player.fed.retain(|ball| ball.until > now);
@@ -464,19 +498,38 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
         at,
         now,
     );
-    let bag = player.data.items.iter().find(|item| item.id == bait_id).map_or(0, |item| item.bag);
+    // One rod, one bag: the hooks differ in nothing but the bait on them.
+    let bag = player.data.items.iter().find(|item| item.id == first).map_or(0, |item| item.bag);
     let tackle = tackle_pull(world, &player.data.items, bag);
-    let cast =
-        Cast { base, location: player.location, bait, max_grams, depth, bottom, night: is_night(settings), fed, tackle };
-    player.casts.insert(player.location, LastCast { depth, bottom, bait: bait.unwrap_or(0), at: now });
-    let Odds { chance, options, total, luck, .. } = odds(world, &player.data, &cast);
+    let night = is_night(settings);
+    let casts: Vec<(i64, Cast)> = rig
+        .iter()
+        .map(|&(id, bait)| {
+            let cast = Cast {
+                base,
+                location: player.location,
+                bait: Some(bait),
+                max_grams,
+                depth,
+                bottom,
+                night,
+                fed: fed.clone(),
+                tackle: tackle.clone(),
+            };
+            (id, cast)
+        })
+        .collect();
+    let start = (random::<f64>() * casts.len() as f64) as usize % casts.len();
+    let (taken, best) = hooked(world, &player.data, &casts, start, random::<f64>);
+    let bait = taken.as_ref().and_then(|(id, _)| rig.iter().find(|(one, _)| one == id)).map_or(first_bait, |(_, b)| *b);
+    player.casts.insert(player.location, LastCast { depth, bottom, bait, at: now });
 
     let mut w = AfcWriter::new();
-    if options.is_empty() || random::<f64>() >= chance {
-        w.boolean(false).single((chance * 100.0) as f32);
+    let Some((bait_id, Odds { options, total, luck, .. })) = taken else {
+        w.boolean(false).single((best * 100.0) as f32);
         conn.send(msg::BITE, w.finish()).await?;
         return Ok(Outcome::Answered);
-    }
+    };
 
     let species = pick(&options, total, random());
     let rolled = roll_weight(settings, species, depth, luck, random(), random());
@@ -485,7 +538,7 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     // formula on the bite we send here, dips the float and keeps the signal
     // quiet. Rolling it here too halved the chances of everything in between —
     // a 142 g fish reached the signal a quarter of the time instead of half.
-    player.bites_by_rod.insert(rod, Bite { species: species.id, grams, size_class, bait: bait.unwrap_or(UNKNOWN_BAIT), bait_item: bait_id });
+    player.bites_by_rod.insert(rod, Bite { species: species.id, grams, size_class, bait, bait_item: bait_id });
 
     let small = f64::from(species.small_grams);
     let top = f64::from(species.trophy_grams) * settings.top_weight_factor;
@@ -652,6 +705,50 @@ mod tests {
             "<wpn_add><addoptions><klevprop>{klevprop}</klevprop></addoptions><base><wtype>{kind}</wtype><basePar>100/1/0</basePar></base></wpn_add>"
         );
         CatalogItem { id, kind, xml, ..Default::default() }
+    }
+
+    /// A bottom rig hangs up to three baits, and the fish takes whichever it
+    /// wants: issue #5, where only the first slot ever caught anything.
+    #[tokio::test]
+    async fn every_bait_on_the_rig_fishes_on_its_own() {
+        // Плотва takes тесто and пиявка; nobody here takes горошек.
+        let pea = item(1016, 10, "0/0/0");
+        let dough = item(1020, 10, "0/0/0");
+        let leech = item(1030, 10, "0/0/0");
+        let roach = Species { id: 39, name: "Плотва".into(), baits: vec![1020, 1030], share: 1.0, ..species() };
+        let game = Probe::with_world(vec![pea, dough, leech], FishTable::for_tests(vec![roach], 1)).await;
+        let world = &game.session.conn.world;
+
+        let character = CharacterData::default();
+        let cast = |bait: i32| Cast {
+            base: 1,
+            location: 1,
+            bait: Some(bait),
+            max_grams: f64::INFINITY,
+            depth: 100.0,
+            bottom: 200.0,
+            night: false,
+            fed: groundbait::Fed::nothing(),
+            tackle: klevprop::Pull::default(),
+        };
+        // The pea in the first slot, the dough in the second, the leech in the third.
+        let rig = vec![(7, cast(1016)), (8, cast(1020)), (9, cast(1030))];
+
+        // Whatever hook the roll starts at, the pea alone brings nothing.
+        for start in 0..rig.len() {
+            let (taken, best) = hooked(world, &character, &rig, start, || 0.0);
+            let took = taken.expect("something bit").0;
+            assert!(took == 8 || took == 9, "the pea caught a roach from slot {start}");
+            assert_eq!(best, odds(world, &character, &rig[1].1).chance);
+        }
+        // A roll above the chance: nothing bites, and the client is told the
+        // best of the hooks, not the bare pea's nothing.
+        let (none, best) = hooked(world, &character, &rig, 0, || 1.0);
+        assert!(none.is_none());
+        assert!(best > 0.0);
+        // One bait on the rig and nothing it can catch: no bite and no chance.
+        let (none, best) = hooked(world, &character, &rig[..1], 0, || 0.0);
+        assert!(none.is_none() && best == 0.0);
     }
 
     /// The hook and the mix in the water each name their fish, and the species'
