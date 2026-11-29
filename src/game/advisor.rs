@@ -451,12 +451,20 @@ impl Tackle {
 /// What casting this bait at the spot brings the character with the tackle.
 /// Fish lighter than the bait's size come off instead of taking the hook
 /// (`drop_chance`), so the samples let them go and the chance falls with them.
-pub fn forecast(world: &World, character: &CharacterData, spot: Spot, bait: i32, tackle: Tackle) -> Forecast {
+pub fn forecast(
+    world: &World,
+    character: &CharacterData,
+    spot: Spot,
+    bait: i32,
+    tackle: Tackle,
+    pull: &crate::game::klevprop::Pull,
+) -> Forecast {
     let max_grams = tackle.server;
     let settings = &world.settings;
     let Spot { base, location, depth, bottom, night } = spot;
     // The advisor answers for a spot, not for a cast, so it knows of no
-    // groundbait: what it shows is the bite without any.
+    // groundbait: what it shows is the bite without any. The tackle it does
+    // know, so what the hook, the float or the lure pull in is in the numbers.
     let attempt = Cast {
         base,
         location,
@@ -466,6 +474,7 @@ pub fn forecast(world: &World, character: &CharacterData, spot: Spot, bait: i32,
         bottom,
         night,
         fed: crate::game::groundbait::Fed::nothing(),
+        tackle: pull.clone(),
     };
 
     let per_level = &settings.reputation.per_level;
@@ -559,6 +568,7 @@ mod tests {
 
     fn species() -> Species {
         Species {
+            types: Vec::new(),
             id: 7,
             name: "Карп".into(),
             small_grams: 100,

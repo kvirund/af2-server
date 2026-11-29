@@ -736,6 +736,7 @@ mod tests {
 
     fn species(id: i32, near_bottom: bool, baits: Vec<i32>) -> Species {
         Species {
+            types: Vec::new(),
             id,
             name: String::new(),
             small_grams: 100,

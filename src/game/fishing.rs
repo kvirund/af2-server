@@ -12,7 +12,7 @@ use rand::random;
 
 use std::collections::BTreeMap;
 
-use super::{Bite, LastCast, Outcome, Session, active, board, cards, character, chat, deeds, effects, groundbait, quests, rating, tournaments, keepnet, inventory, loot, reputation, travel, vip, vitals, perks};
+use super::{Bite, LastCast, Outcome, Session, active, board, cards, character, chat, deeds, effects, groundbait, klevprop, quests, rating, tournaments, keepnet, inventory, loot, reputation, travel, vip, vitals, perks};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{FishTable, FishingSettings, ProgressionSettings, Settings, Species, TraitSettings};
 use crate::storage::CharacterData;
@@ -87,6 +87,9 @@ pub struct Cast {
     pub night: bool,
     /// What the groundbait where the bait lies comes to.
     pub fed: groundbait::Fed,
+    /// What the tackle itself pulls in: hook, float, line, sinker or feeder,
+    /// and the lure (`klevprop`).
+    pub tackle: klevprop::Pull,
 }
 
 /// What one bite request can bring: the chance, and the species with their weights.
@@ -109,21 +112,23 @@ pub fn odds<'a>(world: &'a World, character: &CharacterData, cast: &Cast) -> Odd
     let conditions =
         Conditions { bait: cast.bait, max_grams: cast.max_grams, depth: cast.depth, bottom: cast.bottom, night: cast.night };
     let mut options = candidates(&world.fish, settings, cast.location, &conditions);
+    let per_point = settings.klev_prop_percent;
     for (species, weight) in &mut options {
         *weight *= cards::bite_factor(&all.mastery, &character.catches, species.id);
-        // The fish a groundbait names gather where it lies.
-        if cast.fed.species.contains(&species.id) {
-            *weight *= all.groundbait.species_bonus;
-        }
+        // What the tackle and the groundbait name: the hook's own fish, the
+        // mix's fish, and whatever a heavy sinker scares off.
+        let points = cast.tackle.points_for(species) + cast.fed.pull.points_for(species);
+        *weight *= klevprop::factor(points, per_point);
     }
     let total: f64 = options.iter().map(|(_, weight)| weight).sum();
     let chance = settings.bite_chance * (total / settings.full_bite_weight).min(1.0);
     let chance = attracted(settings, chance, bait_item.map_or(1.0, |item| attractiveness(&item.xml)));
     let levels = perks::levels(all, &world.catalog, character);
     let chance = chance * lure_bonus(all, &levels, bait_item.map(|item| item.xml.as_str()));
-    // Прикормка: what lies at the spot, and more of it for the bait the mix names.
-    let fed = cast.fed.factor * if cast.bait.is_some_and(|bait| cast.fed.baits.contains(&bait)) { all.groundbait.bait_bonus } else { 1.0 };
-    let chance = (chance * fed).min(1.0);
+    // Прикормка: what lies at the spot, and what it and the tackle say about
+    // the bait on the hook.
+    let for_bait = cast.tackle.points_for_bait(cast.bait) + cast.fed.pull.points_for_bait(cast.bait);
+    let chance = (chance * cast.fed.factor * klevprop::factor(for_bait, per_point)).min(1.0);
     let luck_percent = all.reputation.per_level.luck_percent;
     let luck = perks::effects_for(all, &world.catalog, character).trophy
         * reputation::base_bonus_at(all, character, cast.base, luck_percent);
@@ -200,6 +205,22 @@ fn lerp(from: f64, to: f64, t: f64) -> i32 {
 /// The first number of an item's `basePar`: the test of a rod, reel or line, in kg.
 fn test_kg(xml: &str) -> Option<f64> {
     xml.split_once("<basePar>")?.1.split(['/', '<']).next()?.trim().parse().ok()
+}
+
+/// The cell of the rod's groundbait: what lies in it counts only once a ball
+/// of it is in the water, through `groundbait`.
+const GROUNDBAIT_CELL: i32 = 5;
+
+/// What the tackle in one rod's bag pulls in: hook, float, line, sinker or
+/// feeder, and the lure in the bait cell, each by its own `klevprop`.
+pub fn tackle_pull(world: &World, items: &[ItemEntry], bag: i32) -> klevprop::Pull {
+    let mut pull = klevprop::Pull::default();
+    for item in items.iter().filter(|item| item.bag == bag && item.cell != GROUNDBAIT_CELL) {
+        if let Some(template) = world.catalog.get(item.template) {
+            pull.add(&template.xml);
+        }
+    }
+    pull
 }
 
 /// The heaviest fish the rod's tackle holds: the weakest of its rod, reel and
@@ -443,7 +464,10 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
         at,
         now,
     );
-    let cast = Cast { base, location: player.location, bait, max_grams, depth, bottom, night: is_night(settings), fed };
+    let bag = player.data.items.iter().find(|item| item.id == bait_id).map_or(0, |item| item.bag);
+    let tackle = tackle_pull(world, &player.data.items, bag);
+    let cast =
+        Cast { base, location: player.location, bait, max_grams, depth, bottom, night: is_night(settings), fed, tackle };
     player.casts.insert(player.location, LastCast { depth, bottom, bait: bait.unwrap_or(0), at: now });
     let Odds { chance, options, total, luck, .. } = odds(world, &player.data, &cast);
 
@@ -620,7 +644,81 @@ pub async fn kept(session: &mut Session, message: &AfcMessage) -> Result<Outcome
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Catalog;
+    use crate::config::{Catalog, CatalogItem};
+    use crate::game::probe::Probe;
+
+    fn item(id: i32, kind: i32, klevprop: &str) -> CatalogItem {
+        let xml = format!(
+            "<wpn_add><addoptions><klevprop>{klevprop}</klevprop></addoptions><base><wtype>{kind}</wtype><basePar>100/1/0</basePar></base></wpn_add>"
+        );
+        CatalogItem { id, kind, xml, ..Default::default() }
+    }
+
+    /// The hook and the mix in the water each name their fish, and the species'
+    /// share answers for it (`klevprop`).
+    #[tokio::test]
+    async fn what_the_tackle_names_changes_the_bite() {
+        // «Гладь-20-0» names Мелкая +1, Верховодная +2, Стайная +1; «Тройник»
+        // names Мирная -2. The worm has no klevprop of its own.
+        let hook = item(1467, 6, "1/15/1,1/25/2,1/30/1");
+        let treble = item(1286, 6, "1/1/-2");
+        let worm = item(1010, 10, "0/0/0");
+        // A share well under `fullBiteWeight`, so the chance is not at its cap
+        // and the pull can be seen in it.
+        let bleak =
+            Species { types: vec![1, 15, 25, 30], id: 90, name: "Уклейка".into(), baits: vec![1010], share: 1.0, ..species() };
+        let game = Probe::with_world(vec![hook, treble, worm], FishTable::for_tests(vec![bleak], 1)).await;
+        let world = &game.session.conn.world;
+
+        let piece = |id: i64, cell: i32, template: i32| ItemEntry {
+            id,
+            bag: 100,
+            cell,
+            count: 1,
+            durability: 1.0,
+            template,
+            param: 0,
+            parts: [0; 4],
+        };
+        let character = CharacterData { items: vec![piece(1, 20, 1010)], ..Default::default() };
+        let cast = |tackle: klevprop::Pull| Cast {
+            base: 1,
+            location: 1,
+            bait: Some(1010),
+            max_grams: f64::INFINITY,
+            depth: 100.0,
+            bottom: 200.0,
+            night: false,
+            fed: groundbait::Fed::nothing(),
+            tackle,
+        };
+
+        let bare = odds(world, &character, &cast(klevprop::Pull::default()));
+        let with_hook = odds(world, &character, &cast(klevprop::Pull::of(&world.catalog.get(1467).unwrap().xml)));
+        let with_treble = odds(world, &character, &cast(klevprop::Pull::of(&world.catalog.get(1286).unwrap().xml)));
+        // Мелкая, Верховодная and Стайная together are four points for a bleak.
+        let percent = world.settings.fishing.klev_prop_percent;
+        assert_eq!(with_hook.total, bare.total * klevprop::factor(4, percent));
+        // The treble hook scares the same fish off: Мирная -2.
+        assert_eq!(with_treble.total, bare.total * klevprop::factor(-2, percent));
+        assert!(with_hook.chance > bare.chance && with_treble.chance < bare.chance);
+    }
+
+    /// The rod's bag is read whole, bar the groundbait cell.
+    #[tokio::test]
+    async fn the_pull_of_a_bag_leaves_out_the_groundbait() {
+        let hook = item(1467, 6, "1/15/1");
+        let mix = item(1491, 38, "3/1010/3");
+        let game = Probe::with_catalog(vec![hook, mix]).await;
+        let world = &game.session.conn.world;
+        let piece = |cell, template| ItemEntry { id: i64::from(cell), bag: 100, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4] };
+        let items = vec![piece(10, 1467), piece(GROUNDBAIT_CELL, 1491)];
+        let pull = tackle_pull(world, &items, 100);
+        assert_eq!(pull, klevprop::Pull::of(&world.catalog.get(1467).unwrap().xml));
+        // Another bag's tackle is another rod's business.
+        assert!(tackle_pull(world, &items, 101).is_empty());
+    }
+
     #[test]
     fn a_lure_says_its_kind_in_the_sub_type() {
         assert_eq!(subtype("<base><wtype>12</wtype><subType>6</subType></base>"), Some(6));
@@ -630,6 +728,7 @@ mod tests {
 
     fn settings() -> FishingSettings {
         FishingSettings {
+            klev_prop_percent: 25.0,
             mutant_species: vec![],
             bite_chance: 1.0,
             bite_behaviour: String::new(),
@@ -672,6 +771,7 @@ mod tests {
 
     fn species() -> Species {
         Species {
+            types: Vec::new(),
             id: 1,
             name: "Карп".into(),
             small_grams: 100,

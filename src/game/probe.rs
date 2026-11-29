@@ -43,11 +43,16 @@ impl Probe {
 
     /// The same with these items in the catalogue, for a test that uses one.
     pub async fn with_catalog(items: Vec<CatalogItem>) -> Self {
+        Self::with_world(items, FishTable::for_tests(Vec::new(), 0)).await
+    }
+
+    /// The same with fish in the water as well, for a test about the bite.
+    pub async fn with_world(items: Vec<CatalogItem>, fish: FishTable) -> Self {
         let store = SqliteStorage::in_memory().await.expect("a database in memory");
         let account = store.account_for("probe").await.expect("an account");
         let world = World::new(
             shipped_settings(),
-            FishTable::for_tests(Vec::new(), 0),
+            fish,
             Catalog::new(items),
             Vec::new(),
             Arc::new(store),

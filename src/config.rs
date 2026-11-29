@@ -66,6 +66,11 @@ pub struct FishingSettings {
     /// How much of the bait's attractiveness reaches the bite: 1 in full, 0 not at all.
     #[serde(default)]
     pub bait_attraction: f64,
+    /// What one point of `klevprop` is worth, in percent: the hooks, floats,
+    /// lines, sinkers, feeders, lures and groundbaits that name a type of fish,
+    /// a species or a bait. Invented; 0 turns the field off.
+    #[serde(default)]
+    pub klev_prop_percent: f64,
     pub large_share: f64,
     pub trophy_share: f64,
     pub trophy_depth_cm: f64,
@@ -1193,6 +1198,10 @@ pub struct Species {
     pub night_factor: f64,
     pub hardy: bool,
     pub share: f64,
+    /// Types of fish out of the client's `fishLang.txt`, which `klevprop` names:
+    /// 1 Мирная, 2 Хищная, 4 Карповая, 15 Мелкая, 20 Донная and the rest.
+    #[serde(default)]
+    pub types: Vec<i32>,
     pub baits: Vec<i32>,
 }
 
@@ -1246,9 +1255,6 @@ pub struct GroundbaitSettings {
     /// together can add.
     pub bonus_per_ball: f64,
     pub max_bonus: f64,
-    /// What a fed spot does for the fish and the baits its mix names.
-    pub species_bonus: f64,
-    pub bait_bonus: f64,
     /// Balls a feeder cast spends, and the window a recast counts as topping
     /// the same feeder up rather than filling it anew.
     pub feeder_balls: i32,
@@ -1265,8 +1271,6 @@ impl Default for GroundbaitSettings {
             minutes: 20,
             bonus_per_ball: 0.15,
             max_bonus: 0.6,
-            species_bonus: 2.0,
-            bait_bonus: 1.5,
             feeder_balls: 2,
             recharge_seconds: 60,
             most_balls: 30,

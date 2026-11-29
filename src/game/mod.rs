@@ -17,6 +17,7 @@ pub mod fishing;
 mod fridge;
 mod generator;
 mod groundbait;
+mod klevprop;
 mod gathering;
 pub mod inventory;
 mod loot;

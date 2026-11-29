@@ -282,6 +282,7 @@ mod tests {
 
     fn species(share: f64) -> Species {
         Species {
+            types: Vec::new(),
             id: 1,
             name: String::new(),
             small_grams: 100,

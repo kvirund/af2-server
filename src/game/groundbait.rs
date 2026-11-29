@@ -17,21 +17,17 @@
 //! ball fading out on its own. How much a ball helps is invented: the guides say
 //! only that the bite falls off and another ball brings it back.
 //!
-//! The mixes carry `<klevprop>` triples `kind/id/value`: kind 3 is a bait
-//! template (the ready «Прикорм „Линь“» names «Кусочки моллюска», which is what
-//! a player saw in its tooltip as «+1 кусочки моллюска») and kind 2 a fish
-//! species. Kind 1 (ids 1, 4 and 20 on the dry mixes) is some grouping of fish
-//! the server does not know, and is passed over.
+//! What a mix pulls in is its own `<klevprop>` (see `klevprop.rs`): the dry
+//! mixes name types of fish — «Прикорм „Карп“» names Донная, Мирная and
+//! Карповая, and карп, карп серебряный and амур on top — while the ready ones
+//! name a bait. While a ball is alive at the spot, that counts for the bite.
 
 use anyhow::Result;
 
-use super::{Outcome, Session, active, chat, inventory, travel, vitals};
+use super::{Outcome, Session, active, chat, inventory, klevprop, travel, vitals};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{Catalog, GroundbaitSettings};
 use crate::messages as msg;
-
-const SPECIES_PROP: i32 = 2;
-const BAIT_PROP: i32 = 3;
 
 /// One ball in the water, fading out where it fell.
 #[derive(Debug, Clone, PartialEq)]
@@ -52,30 +48,14 @@ pub struct Ball {
 pub struct Fed {
     /// What the bite chance is multiplied by; 1.0 when nothing is fed here.
     pub factor: f64,
-    /// Species the mixes name: they come to the spot more readily.
-    pub species: Vec<i32>,
-    /// Baits the mixes name: that bait bites better here.
-    pub baits: Vec<i32>,
+    /// What the mixes lying here pull in.
+    pub pull: klevprop::Pull,
 }
 
 impl Fed {
     pub fn nothing() -> Self {
-        Self { factor: 1.0, species: Vec::new(), baits: Vec::new() }
+        Self { factor: 1.0, pull: klevprop::Pull::default() }
     }
-}
-
-/// The `klevprop` triples of a mix: kind, id, value.
-fn klevprop(xml: &str) -> Vec<(i32, i32, i32)> {
-    let Some(list) = xml.split_once("<klevprop>").and_then(|(_, rest)| rest.split_once("</klevprop>")) else {
-        return Vec::new();
-    };
-    list.0
-        .split(',')
-        .filter_map(|triple| {
-            let mut parts = triple.split('/').map(|part| part.trim().parse::<i32>().ok());
-            Some((parts.next()??, parts.next()??, parts.next()??))
-        })
-        .collect()
 }
 
 /// How much of a ball's work is left: all of it where it falls, none at its end.
@@ -97,6 +77,7 @@ pub fn fed_at(
 ) -> Fed {
     let mut fed = Fed::nothing();
     let mut share = 0.0;
+    let mut counted: Vec<i32> = Vec::new();
     for ball in balls.iter().filter(|ball| ball.base == base && ball.location == location) {
         let (dx, dz) = (ball.x - at.0, ball.z - at.1);
         if dx * dx + dz * dz > settings.radius_meters * settings.radius_meters {
@@ -107,20 +88,15 @@ pub fn fed_at(
             continue;
         }
         share += settings.bonus_per_ball * left;
+        // A ball pulls in what its mix names while it is there at all: the
+        // fading is in the chance above, not in the list.
         let xml = catalog.get(ball.template).map(|item| item.xml.as_str()).unwrap_or_default();
-        for (kind, id, _) in klevprop(xml) {
-            match kind {
-                SPECIES_PROP => fed.species.push(id),
-                BAIT_PROP => fed.baits.push(id),
-                _ => {}
-            }
+        if !counted.contains(&ball.template) {
+            counted.push(ball.template);
+            fed.pull.add(xml);
         }
     }
     fed.factor = 1.0 + share.min(settings.max_bonus);
-    fed.species.sort_unstable();
-    fed.species.dedup();
-    fed.baits.sort_unstable();
-    fed.baits.dedup();
     fed
 }
 
@@ -253,17 +229,6 @@ mod tests {
     }
 
     #[test]
-    fn the_triples_of_a_mix_name_species_and_baits() {
-        // Прикорм «Карп», as the client's own table has it.
-        let carp = "<wpn_add><addoptions><klevprop>1/20/1,1/1/1,1/4/1,2/39/2,2/412/2</klevprop></addoptions><base /></wpn_add>";
-        assert_eq!(klevprop(carp), vec![(1, 20, 1), (1, 1, 1), (1, 4, 1), (2, 39, 2), (2, 412, 2)]);
-        // The ready «Прикорм „Линь“» names a bait: «+1 кусочки моллюска».
-        let tench = "<wpn_add><addoptions><klevprop>3/1052/1</klevprop></addoptions><base /></wpn_add>";
-        assert_eq!(klevprop(tench), vec![(3, 1052, 1)]);
-        assert!(klevprop("<wpn_add><base /></wpn_add>").is_empty());
-    }
-
-    #[test]
     fn balls_help_where_they_fell_while_they_last() {
         let set = settings();
         let mix = CatalogItem {
@@ -280,7 +245,8 @@ mod tests {
         // Right on the spot: the whole bonus of one ball, and what it names.
         let fed = fed_at(&set, &catalog, std::slice::from_ref(&fresh), 1, 2, (0.0, 0.0), now);
         assert_eq!(fed.factor, 1.0 + set.bonus_per_ball);
-        assert_eq!((fed.baits, fed.species), (vec![1052], vec![54]));
+        // «Кусочки моллюска» +1 and линь +2, out of the mix's own klevprop.
+        assert_eq!(fed.pull, crate::game::klevprop::Pull::of(&catalog.get(1459).unwrap().xml));
 
         // Further off than the radius, at another location, or run out: nothing.
         let far = (set.radius_meters + 0.5, 0.0);

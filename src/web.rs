@@ -884,24 +884,27 @@ async fn advise(world: &World, query: AdviceQuery) -> Result<String> {
                     continue;
                 }
                 let fitting: Vec<&Rod> = rods.iter().filter(|rod| advisor::takes(rod.kind, *bait_kind)).collect();
-                let (tackle, no_rod) = match query.tackle {
-                    Some(None) => (Tackle::NONE, false),
+                // The bag of the rod the numbers are for, so that what its
+                // hook, float or lure pulls in counts too.
+                let (tackle, bag, no_rod) = match query.tackle {
+                    Some(None) => (Tackle::NONE, None, false),
                     Some(Some(bag)) => match rods.iter().find(|rod| rod.bag == bag) {
-                        Some(rod) if advisor::takes(rod.kind, *bait_kind) => (Tackle::of(rod), false),
+                        Some(rod) if advisor::takes(rod.kind, *bait_kind) => (Tackle::of(rod), Some(rod.bag), false),
                         _ => continue,
                     },
                     None => match fitting.iter().max_by(|a, b| a.limit_grams.unwrap_or(f64::INFINITY).total_cmp(&b.limit_grams.unwrap_or(f64::INFINITY))) {
-                        Some(rod) => (Tackle::of(rod), false),
-                        None => (Tackle::NONE, true),
+                        Some(rod) => (Tackle::of(rod), Some(rod.bag), false),
+                        None => (Tackle::NONE, None, true),
                     },
                 };
+                let pull = bag.map_or_else(Default::default, |bag| fishing::tackle_pull(world, &data.items, bag));
                 let limit = tackle.landed.is_finite().then_some(tackle.landed);
                 for night in &nights {
                     let mut found: Vec<Forecast> = depths
                         .iter()
                         .map(|depth| {
                             let spot = Spot { base, location, depth: *depth, bottom, night: *night };
-                            advisor::forecast(world, &data, spot, *bait, tackle)
+                            advisor::forecast(world, &data, spot, *bait, tackle, &pull)
                         })
                         .filter(|forecast| forecast.chance > 0.0)
                         .filter(|forecast| query.species.is_none_or(|species| forecast.share_of(species) > 0.0))
