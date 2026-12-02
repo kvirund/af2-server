@@ -240,10 +240,11 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     };
     let separated = inventory::separate_shared_cells(&world.settings.bags, &mut player.data, info);
     let counted = cards::count_old_records(&mut player.data);
-    if moved > 0 || separated > 0 || counted > 0 {
+    let mended = inventory::mend_improved(&world, &mut player.data);
+    if moved > 0 || separated > 0 || counted > 0 || mended > 0 {
         session.conn.save(player).await?;
         session.conn.log(&format!(
-            "   moved {moved} items from the old backpack or «Разное» onto their pages, {separated} out of shared cells; {counted} old records counted as caught"
+            "   moved {moved} items from the old backpack or «Разное» onto their pages, {separated} out of shared cells; {counted} old records counted as caught; {mended} improved pieces mended after 0.12.5"
         ));
     }
 

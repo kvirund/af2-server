@@ -52,6 +52,12 @@ fn with_param(xml: &str, param: i32, slot: usize) -> std::borrow::Cow<'_, str> {
     format!("{}{param}{}", &xml[..start], &xml[end..]).into()
 }
 
+/// The `slot`-th number of `basePar`.
+fn base_par(xml: &str, slot: usize) -> Option<f64> {
+    let (start, end) = base_par_span(xml, slot)?;
+    xml[start..end].trim().replace(',', ".").parse().ok()
+}
+
 /// A line's length in metres as its description gives it.
 fn template_length(xml: &str) -> Option<f64> {
     let (start, end) = base_par_span(xml, LINE_LENGTH_SLOT)?;
@@ -67,7 +73,7 @@ pub fn item_xml(world: &World, item: &ItemEntry) -> String {
     let xml = built.as_deref().unwrap_or(xml);
     // The improvement grows `basePar`, so it goes in before `param`, which
     // names one of those numbers outright (a line's length left on the spool).
-    let improved = improve::applied(&world.settings.improve, xml, item.improve_level);
+    let improved = improve::applied(&world.settings.improve, xml, item.improve_level, item.durability_lost);
     let xml = improved.as_deref().unwrap_or(xml);
     with_param(xml, item.param, param_slot(template.map_or(0, |template| template.kind))).into_owned()
 }
@@ -371,6 +377,124 @@ async fn wear_down(conn: &Conn, player: &mut Player, id: i64, uses: i32) -> Resu
         }
     }
     conn.save(player).await
+}
+
+/// Repair kits («Универсальный ремнабор» and its like): kind 32, with `<rem>`
+/// naming the kinds of thing they mend and `<category>` the grade of thing, 0
+/// taking any and the «Б» kits taking 2.
+const REPAIR_KIT_KIND: i32 = 32;
+
+/// What a kit's `basePar` says, as the client reads it before it offers the kit
+/// at all (`MDEKJCCIDIA`): the durability it puts back, the wear a piece needs
+/// before the kit may be spent on it, and the durability a piece must still
+/// have for this kit to take it. The universal kit is «150/5/1», the rod's own
+/// «50/15/20» — which is why a rod worn to nothing is only the universal one's
+/// business.
+struct Kit {
+    restores: f32,
+    least_wear: f32,
+    least_left: f32,
+}
+
+fn kit_of(xml: &str) -> Kit {
+    let number = |slot| base_par(xml, slot).unwrap_or(0.0) as f32;
+    Kit { restores: number(0), least_wear: number(1), least_left: number(2) }
+}
+
+/// The piece's top durability: the `<defDur>` of its template, grown by the
+/// improvement, which is the same number the client has from the description.
+fn top_durability(world: &World, item: &ItemEntry) -> f32 {
+    let xml = world.catalog.get(item.template).map_or("", |template| template.xml.as_str());
+    improve::top_durability(&world.settings.improve, xml, item.improve_level, item.durability_lost)
+}
+
+/// Ticket #10: 0.12.5 filled a piece back up to «1» after every improvement,
+/// taking durability for a fraction of the whole when it is a count of points,
+/// so an improved rod came out of it all but broken and no kit would touch it.
+/// Nothing here wears tackle down, so an improved piece standing at a point or
+/// less is one of those, and it gets its top back on the way in.
+pub fn mend_improved(world: &World, character: &mut CharacterData) -> usize {
+    let mut mended = 0;
+    for item in &mut character.items {
+        if item.improve_level <= 0 || item.durability > 1.0 {
+            continue;
+        }
+        let top = top_durability(world, item);
+        if top <= 1.0 {
+            continue;
+        }
+        item.durability = top;
+        mended += 1;
+    }
+    mended
+}
+
+/// Client case 198: long the piece, long the kit, sent after the client's own
+/// three seconds of repairing. Nothing answers it but the two items — the piece
+/// at its new durability and the kit one piece smaller or gone.
+pub async fn repair(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
+    let mut r = message.reader();
+    let (id, kit_id) = (r.int64()?, r.int64()?);
+    let player = active(&mut session.player)?;
+    let conn = &session.conn;
+    let world = conn.world.clone();
+
+    let piece = player.data.items.iter().find(|item| item.id == id).cloned();
+    let kit = player.data.items.iter().find(|item| item.id == kit_id).cloned();
+    let (Some(piece), Some(kit)) = (piece, kit) else {
+        conn.log(&format!("   repair: item {id} or kit {kit_id} is not in the inventory"));
+        return Ok(Outcome::Unanswered);
+    };
+    let (Some(mended), Some(tool)) = (world.catalog.get(piece.template), world.catalog.get(kit.template)) else {
+        conn.log(&format!("   repair: item {} or kit {} is not in the catalog", piece.template, kit.template));
+        return Ok(Outcome::Unanswered);
+    };
+    let mends: Vec<i32> = improve::field(&tool.xml, "rem")
+        .map(|list| list.split(',').filter_map(|one| one.trim().parse().ok()).collect())
+        .unwrap_or_default();
+    let grade = |xml: &str| improve::number(xml, "category");
+    if tool.kind != REPAIR_KIT_KIND
+        || !mends.contains(&mended.kind)
+        || (grade(&tool.xml) > 0.0 && grade(&tool.xml) != grade(&mended.xml))
+    {
+        conn.log(&format!("   repair: kit {} does not mend item {id} ({})", kit.template, piece.template));
+        return Ok(Outcome::Unanswered);
+    }
+
+    let limits = kit_of(&tool.xml);
+    let top = top_durability(&world, &piece);
+    if piece.durability < limits.least_left || piece.durability > top - limits.least_wear {
+        conn.log(&format!(
+            "   repair: item {id} stands at {} of {top}, which kit {} does not take",
+            piece.durability, kit.template
+        ));
+        return Ok(Outcome::Unanswered);
+    }
+
+    let restored = (piece.durability + limits.restores).min(top);
+    let mut changed = Vec::new();
+    if let Some(item) = player.data.items.iter_mut().find(|item| item.id == id) {
+        item.durability = restored;
+        changed.push(item.clone());
+    }
+    let mut used_up = false;
+    if let Some(index) = player.data.items.iter().position(|item| item.id == kit_id) {
+        if tool.stacks && player.data.items[index].count > 1 {
+            player.data.items[index].count -= 1;
+            changed.push(player.data.items[index].clone());
+        } else {
+            player.data.items.remove(index);
+            used_up = true;
+        }
+    }
+
+    conn.save(player).await?;
+    send_updates(conn, player.data.id, &changed).await?;
+    if used_up {
+        send_removed(conn, kit_id).await?;
+    }
+    conn.log(&format!("   -> 181 item {id} mended to {restored} of {top} with kit {} ({kit_id})", kit.template));
+    Ok(Outcome::Answered)
 }
 
 /// Takes pieces from one item without telling the client; returns what to send.
@@ -1203,5 +1327,59 @@ mod tests {
         assert!(other.topped.is_empty());
         let same = plan_pieces_of(&bags(), &character, &card, 1, 78).unwrap();
         assert_eq!(same.topped, vec![(0, 1)]);
+    }
+
+    /// «Конструкт», improvable, of the ordinary grade and 140 points whole.
+    const ROD: &str = "<wpn_add><base><tid>1152</tid><quality>0</quality><isImproved>1</isImproved><impCost>money=1;wpn=1179|1|0</impCost><impProc>1|1|1</impProc><basePar>2.5/2.5/150</basePar><defDur>140</defDur><priceCr>100</priceCr><category>1</category></base></wpn_add>";
+
+    /// «Универсальный ремнабор»: mends kinds 1 to 5 of grade 1, puts back 150
+    /// points, wants the piece 5 off its top and at least a point alive.
+    const KIT: &str = "<wpn_add><base><tid>1231</tid><rem>1,2,3,4,5</rem><basePar>150/5/1</basePar><defDur>1</defDur><category>1</category></base></wpn_add>";
+
+    /// Ticket #10: «Универсальные ремнаборы не ремонтируют прокаченные удочки».
+    /// The client asks with case 198 and the server had no case 198 at all, so
+    /// nothing ever came of the repair window.
+    #[tokio::test]
+    async fn a_kit_mends_the_piece_and_is_spent_on_it() {
+        let rod = CatalogItem { id: 1152, kind: 1, xml: ROD.to_owned(), stacks: false, max_count: 1, durability: 140.0, ..Default::default() };
+        let kit = CatalogItem { id: 1231, kind: REPAIR_KIT_KIND, xml: KIT.to_owned(), stacks: true, max_count: 99, durability: 1.0, ..Default::default() };
+        let mut game = crate::game::probe::Probe::with_catalog(vec![rod, kit]).await;
+        let mut worn = ItemEntry { id: 1, bag: 1, cell: 0, count: 1, durability: 50.0, template: 1152, ..Default::default() };
+        worn.improve_level = 9;
+        let kits = ItemEntry { id: 2, bag: 1, cell: 1, count: 2, durability: 1.0, template: 1231, ..Default::default() };
+        game.enter(CharacterData { level: 10, base: 1, items: vec![worn, kits], ..Default::default() }).await;
+        game.sent();
+
+        let mut w = AfcWriter::new();
+        w.int64(1).int64(2);
+        assert_eq!(game.client(msg::ITEM_REPAIR, w.finish()).await, Outcome::Answered);
+        let player = game.session.player.as_ref().expect("in the game");
+        let rod = player.data.items.iter().find(|item| item.id == 1).expect("the rod");
+        // «+9» of 140 is 199, and 50 plus the kit's 150 stops there.
+        assert_eq!(rod.durability, 199.0);
+        assert_eq!(player.data.items.iter().find(|item| item.id == 2).expect("the kits").count, 1);
+
+        // A piece that is all but whole is none of the kit's business, and
+        // neither is one it does not name.
+        let mut w = AfcWriter::new();
+        w.int64(1).int64(2);
+        assert_eq!(game.client(msg::ITEM_REPAIR, w.finish()).await, Outcome::Unanswered);
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(player.data.items.iter().find(|item| item.id == 2).expect("the kits").count, 1);
+    }
+
+    /// The 0.12.5 keepnets and rods, standing at a point each, get their top
+    /// back when their owner comes in.
+    #[tokio::test]
+    async fn an_improved_piece_left_at_a_point_is_mended_on_the_way_in() {
+        let rod = CatalogItem { id: 1152, kind: 1, xml: ROD.to_owned(), stacks: false, max_count: 1, durability: 140.0, ..Default::default() };
+        let game = crate::game::probe::Probe::with_catalog(vec![rod]).await;
+        let broken = ItemEntry { id: 1, bag: 1, cell: 0, count: 1, durability: 1.0, template: 1152, improve_level: 3, ..Default::default() };
+        let plain = ItemEntry { id: 2, bag: 1, cell: 1, count: 1, durability: 1.0, template: 1152, ..Default::default() };
+        let mut character = CharacterData { items: vec![broken, plain], ..Default::default() };
+        assert_eq!(mend_improved(&game.session.conn.world, &mut character), 1);
+        assert_eq!(character.items[0].durability, 157.0);
+        // One that was never improved is left exactly as it was.
+        assert_eq!(character.items[1].durability, 1.0);
     }
 }

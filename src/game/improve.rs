@@ -36,6 +36,17 @@
 //! «+N» badge on the icon and the improved numbers both come from there, so
 //! nothing else has to be sent.
 //!
+//! The piece's top durability is in the description as well: the client takes
+//! it from `<defDur>` and nowhere else (`EKBAPCMPANI:1596`), and draws the bar
+//! as «what is left of it / that». It grows with the level too, by the same
+//! step the numbers take: «Конструкт» is 140 at «+0» and 189 at «+9» on the old
+//! videos (ticket #10), and 140 grown by 4 percent a level is 199, which is
+//! where it lands once the attempts that failed have taken their point each —
+//! «При неудачной попытке ... вы будете терять -1 к максимальной базовой
+//! прочности предмета, при удачной - будете повышать на ~10%» (guide 844577800;
+//! its 10 percent a level would have made that same «Конструкт» 330). Every
+//! attempt, successful or not, fills the piece back up to that top.
+//!
 //! Two numbers are not in the client and are set in `config/settings.json`: how
 //! the money cost grows from level to level, and the chance of success. The
 //! chance is pinned at one end by the developers' own announcement of
@@ -51,14 +62,16 @@ use crate::config::ImproveSettings;
 use crate::messages as msg;
 use crate::storage::ItemEntry;
 
-/// The text between `<tag>` and `</tag>`, of the first such tag.
-fn field<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
+/// The text between `<tag>` and `</tag>`, of the first such tag. Item
+/// descriptions are read the same way wherever they are read, so the repair in
+/// `game::inventory` borrows these two.
+pub(super) fn field<'a>(xml: &'a str, tag: &str) -> Option<&'a str> {
     let open = format!("<{tag}>");
     let rest = xml.split_once(&open)?.1;
     Some(rest.split_once(&format!("</{tag}>"))?.0.trim())
 }
 
-fn number(xml: &str, tag: &str) -> f64 {
+pub(super) fn number(xml: &str, tag: &str) -> f64 {
     field(xml, tag).and_then(|text| text.replace(',', ".").parse().ok()).unwrap_or(0.0)
 }
 
@@ -119,11 +132,12 @@ pub fn growth_of(xml: &str) -> Growth {
 }
 
 /// The money one more step costs. The per-item factor is the client's; that the
-/// price grows from level to level, and how fast, is ours (`moneyGrowth`).
+/// price grows from level to level, how fast (`moneyGrowth`) and what the whole
+/// thing is scaled by (`moneyFactor`) are ours.
 pub fn money_for(settings: &ImproveSettings, xml: &str, level: i32) -> i64 {
     let price = number(xml, "priceCr");
     let factor = cost_of(xml).money_factor;
-    (price * factor * settings.money_growth.powi(level)).round() as i64
+    (price * factor * settings.money_factor * settings.money_growth.powi(level)).round() as i64
 }
 
 /// How many pieces of the cost item one more step asks for: the client's count
@@ -154,12 +168,21 @@ pub fn step_of(settings: &ImproveSettings, weight: f64) -> f64 {
     1.0 + weight * settings.growth_per_level / 100.0
 }
 
+/// The top durability of a piece at this level, with the point every failed
+/// attempt has taken off it. A piece always has at least one point of it.
+pub fn top_durability(settings: &ImproveSettings, xml: &str, level: i32, lost: i32) -> f32 {
+    let fresh = number(xml, "defDur");
+    let grown = (fresh * step_of(settings, 1.0).powi(level.max(0))).round() - f64::from(lost.max(0));
+    grown.max(1.0) as f32
+}
+
 /// The piece's description with its improvement written in: the `+N` the client
-/// reads back out of `<implevel>`, `basePar` grown by `<impProc>` per level, and
-/// the quality the icon is framed in, which the guides say changes every three
-/// levels («Каждые 3 уровня улучшения, меняют цвет предмета»).
-pub fn applied(settings: &ImproveSettings, xml: &str, level: i32) -> Option<String> {
-    if level <= 0 || !improvable(xml) {
+/// reads back out of `<implevel>`, `basePar` grown by `<impProc>` per level, the
+/// top durability grown by a whole step a level and worn by what the failures
+/// took, and the quality the icon is framed in, which the guides say changes
+/// every three levels («Каждые 3 уровня улучшения, меняют цвет предмета»).
+pub fn applied(settings: &ImproveSettings, xml: &str, level: i32, lost: i32) -> Option<String> {
+    if (level <= 0 && lost <= 0) || !improvable(xml) {
         return None;
     }
     let growth = growth_of(xml);
@@ -186,11 +209,17 @@ pub fn applied(settings: &ImproveSettings, xml: &str, level: i32) -> Option<Stri
     if let (Some(base), Some(grown)) = (field(xml, "basePar"), grown) {
         out = out.replacen(&format!("<basePar>{base}</basePar>"), &format!("<basePar>{grown}</basePar>"), 1);
     }
+    if let Some(fresh) = field(xml, "defDur") {
+        let top = top_durability(settings, xml, level, lost).round() as i64;
+        out = out.replacen(&format!("<defDur>{fresh}</defDur>"), &format!("<defDur>{top}</defDur>"), 1);
+    }
     if let Some(quality) = field(xml, "quality") {
         let framed = quality.parse::<i32>().unwrap_or(0) + level / 3;
         out = out.replacen(&format!("<quality>{quality}</quality>"), &format!("<quality>{framed}</quality>"), 1);
     }
-    out = out.replacen("<base>", &format!("<base><implevel>{level}</implevel>"), 1);
+    if level > 0 {
+        out = out.replacen("<base>", &format!("<base><implevel>{level}</implevel>"), 1);
+    }
     Some(out)
 }
 
@@ -304,15 +333,18 @@ pub async fn attempt(session: &mut Session, message: &AfcMessage) -> Result<Outc
 
     let worked = random::<f64>() * 100.0 < chance + settings.token_percent * f64::from(tokens);
     if let Some(item) = player.data.items.iter_mut().find(|item| item.id == id) {
-        // «При каждой попытки улучшения (удачной или не удачной), вы
-        // восстанавливаете прочность предмета» — guide 844577800.
-        item.durability = 1.0;
         if worked {
             item.improve_level += 1;
             item.improve_fails = 0;
         } else {
             item.improve_fails += 1;
+            // «При неудачной попытке, вы также будете терять -1 к максимальной
+            // базовой прочности предмета» — guide 844577800.
+            item.durability_lost += 1;
         }
+        // «При каждой попытки улучшения (удачной или не удачной), вы
+        // восстанавливаете прочность предмета»: whole again, at its new top.
+        item.durability = top_durability(settings, &template, item.improve_level, item.durability_lost);
         changed.push(item.clone());
     }
 
@@ -353,6 +385,7 @@ mod tests {
             token_percent: 5.0,
             fail_percent: 5.0,
             money_growth: 1.3,
+            money_factor: 1.0,
             growth_per_level: 4.0,
         }
     }
@@ -376,6 +409,11 @@ mod tests {
         assert_eq!(money_for(&settings, FLASK, 1), 13520);
         assert_eq!(pieces_for(FLASK, 0), 1);
         assert_eq!(pieces_for(FLASK, 9), 10);
+        // Ticket #10 again: «отрезать один ноль». The whole price is what the
+        // knob takes, the client's own factor and the growth both left alone.
+        let cheaper = ImproveSettings { money_factor: 0.1, ..settings };
+        assert_eq!(money_for(&cheaper, FLASK, 0), 1040);
+        assert_eq!(money_for(&cheaper, FLASK, 1), 1352);
     }
 
     #[test]
@@ -412,7 +450,7 @@ mod tests {
     async fn a_step_is_paid_for_and_the_piece_carries_it_afterwards() {
         let mut game = Probe::with_catalog(vec![flask(), token(1179), token(1237)]).await;
         let mut worn = carried(1, 1031, 1);
-        worn.durability = 0.4;
+        worn.durability = 40.0;
         let items = vec![worn, carried(2, 1179, 10), carried(3, 1237, 10)];
         game.enter(CharacterData { level: 10, base: 1, money: 1_000_000, items, ..Default::default() }).await;
         game.sent();
@@ -431,7 +469,8 @@ mod tests {
         // «paramsup»: 0.7 of one 4% step.
         assert_eq!(r.single().unwrap(), 2.8);
         r.int32().unwrap();
-        assert_eq!(r.int32().unwrap(), 10400);
+        // 8000 x 1.3 of the client's own factor, with the tenth the server takes.
+        assert_eq!(r.int32().unwrap(), 1040);
         assert_eq!([r.int32().unwrap(), r.int32().unwrap()], [1179, 1]);
         assert_eq!(r.int32().unwrap(), 1237);
 
@@ -452,11 +491,13 @@ mod tests {
         assert_eq!(flask.improve_level, 1);
         assert_eq!(flask.improve_fails, 0);
         // «При каждой попытки улучшения ... вы восстанавливаете прочность
-        // предмета» (guide 844577800): it went in at 40%.
-        assert_eq!(flask.durability, 1.0);
+        // предмета» (guide 844577800): it went in worn to 40 of its 100, and
+        // comes out whole at the 104 that «+1» makes of its `<defDur>`.
+        assert_eq!(flask.durability, 104.0);
+        assert_eq!(flask.durability_lost, 0);
         // Paid: the money, one «Жетон трофейщика», and the five tokens the
         // slider would have allowed out of the ten asked for.
-        assert_eq!(player.data.money, 1_000_000 - 10400);
+        assert_eq!(player.data.money, 1_000_000 - 1040);
         assert_eq!(inventory::pieces_carried(&player.data, 1179), 9);
         assert_eq!(inventory::pieces_carried(&player.data, 1237), 5);
         // And the client now reads «+1» and the grown test out of the description.
@@ -499,12 +540,60 @@ mod tests {
         // 0.7 of a step a level on the first number, a whole step on the
         // second, and the third left alone because its weight is 0.
         let settings = settings();
-        let plus_ten = applied(&settings, FLASK, 10).unwrap();
+        let plus_ten = applied(&settings, FLASK, 10, 0).unwrap();
         assert!(plus_ten.contains("<implevel>10</implevel>"), "{plus_ten}");
         assert!(plus_ten.contains("<basePar>26360.955/74.012/0</basePar>"), "{plus_ten}");
         // An unimproved piece keeps its description exactly as it was.
-        assert_eq!(applied(&settings, FLASK, 0), None);
-        assert_eq!(applied(&settings, "<wpn_add><base><basePar>1/2/3</basePar></base></wpn_add>", 5), None);
+        assert_eq!(applied(&settings, FLASK, 0, 0), None);
+        assert_eq!(applied(&settings, "<wpn_add><base><basePar>1/2/3</basePar></base></wpn_add>", 5, 0), None);
+    }
+
+    /// Ticket #10: «если у конструкта 0 уровня базовая прочность была 140, то
+    /// на 9 уровне уже 189». The top durability is in `<defDur>`, where the
+    /// client reads it, and it grows by the same step as everything else —
+    /// less the point each failed attempt has taken off it.
+    #[test]
+    fn improving_raises_the_top_durability_and_failing_lowers_it() {
+        let settings = settings();
+        let rod = "<wpn_add><base><isImproved>1</isImproved><impProc>1|1|1</impProc><basePar>2.5/2.5/150</basePar><defDur>140</defDur></base></wpn_add>";
+        assert_eq!(top_durability(&settings, rod, 0, 0), 140.0);
+        assert_eq!(top_durability(&settings, rod, 9, 0), 199.0);
+        assert_eq!(top_durability(&settings, rod, 9, 10), 189.0);
+        // Never nothing, however many attempts were spoiled.
+        assert_eq!(top_durability(&settings, rod, 0, 999), 1.0);
+        let plus_nine = applied(&settings, rod, 9, 10).unwrap();
+        assert!(plus_nine.contains("<defDur>189</defDur>"), "{plus_nine}");
+        // What the failures took shows even at «+0», and without a «+0» badge.
+        let spoiled = applied(&settings, rod, 0, 3).unwrap();
+        assert!(spoiled.contains("<defDur>137</defDur>"), "{spoiled}");
+        assert!(!spoiled.contains("<implevel>"), "{spoiled}");
+    }
+
+    /// A step that fails takes its point off the top and still fills the piece
+    /// up: «При каждой попытки улучшения (удачной или не удачной), вы
+    /// восстанавливаете прочность предмета» (guide 844577800).
+    #[tokio::test]
+    async fn a_step_that_fails_costs_a_point_of_the_top_and_mends_the_piece() {
+        let mut game = Probe::with_catalog(vec![flask(), token(1179), token(1237)]).await;
+        let mut worn = carried(1, 1031, 1);
+        worn.durability = 12.0;
+        // At «+14» the chance is the announced 5%, and no token is spent here,
+        // so the roll is all but certain to fail; the test allows for both.
+        worn.improve_level = 14;
+        let items = vec![worn, carried(2, 1179, 20), carried(3, 1237, 10)];
+        game.enter(CharacterData { level: 10, base: 1, money: 10_000_000, items, ..Default::default() }).await;
+        game.sent();
+
+        let mut w = AfcWriter::new();
+        w.int64(1).int32(0);
+        assert_eq!(game.client(msg::IMPROVE_RESULT, w.finish()).await, Outcome::Answered);
+        let player = game.session.player.as_ref().expect("in the game");
+        let flask = player.data.items.iter().find(|item| item.id == 1).expect("the keepnet");
+        let worked = flask.improve_level == 15;
+        assert_eq!(flask.durability_lost, i32::from(!worked));
+        let settings = &game.session.conn.world.settings.improve;
+        assert_eq!(flask.durability, top_durability(settings, FLASK, flask.improve_level, flask.durability_lost));
+        assert!(flask.durability > 100.0, "{}", flask.durability);
     }
 
     /// Ticket #10 again: a «+15» rod had grown by a seventh, because the growth
@@ -515,7 +604,7 @@ mod tests {
     fn a_plus_fifteen_line_holds_what_the_guides_say_it_holds() {
         let settings = settings();
         let test_of = |xml: &str, level: i32| -> f64 {
-            let grown = applied(&settings, xml, level).unwrap();
+            let grown = applied(&settings, xml, level, 0).unwrap();
             field(&grown, "basePar").unwrap().split('/').next().unwrap().parse().unwrap()
         };
         // «Мононить-спец+0 ... до 10,5кг, Мононить-спец+15 ... до 18,954кг»
@@ -523,7 +612,7 @@ mod tests {
         let mono = "<wpn_add><base><isImproved>1</isImproved><impProc>1|0|0</impProc><basePar>7/0.28/75</basePar></base></wpn_add>";
         assert!((test_of(mono, 15) * 1.5 - 18.954).abs() < 0.05, "{}", test_of(mono, 15));
         // Its diameter and length are the two zeros, and they do not budge.
-        let grown = applied(&settings, mono, 15).unwrap();
+        let grown = applied(&settings, mono, 15, 0).unwrap();
         assert!(grown.contains("/0.28/75</basePar>"), "{grown}");
         // «Леска Пустошей 15+15 ... до 44,021кг»: `1.2|0.05|1.1` over the
         // test of 14.4 that fourteen components of the craft make of its 6.
@@ -539,7 +628,7 @@ mod tests {
         let settings = settings();
         let line = "<wpn_add><base><isImproved>1</isImproved><impCost>money=0.5;wpn=1179|1|0</impCost><basePar>9.8/0.25/42</basePar></base></wpn_add>";
         assert_eq!(growth_of(line), [1.0, 0.0, 0.0]);
-        let grown = applied(&settings, line, 15).unwrap();
+        let grown = applied(&settings, line, 15, 0).unwrap();
         assert!(grown.contains("<basePar>17.649/0.25/42</basePar>"), "{grown}");
         assert!((17.649 * 1.5 - 26.535f64).abs() < 0.1);
     }
@@ -551,7 +640,7 @@ mod tests {
         let settings = settings();
         let rod = "<wpn_add><base><quality>0</quality><isImproved>1</isImproved><impProc>1|1|1</impProc><basePar>2.5/2.5/150</basePar></base></wpn_add>";
         for (level, quality) in [(1, 0), (3, 1), (8, 2), (15, 5)] {
-            let grown = applied(&settings, rod, level).unwrap();
+            let grown = applied(&settings, rod, level, 0).unwrap();
             assert!(grown.contains(&format!("<quality>{quality}</quality>")), "+{level}: {grown}");
         }
     }

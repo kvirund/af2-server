@@ -63,6 +63,7 @@ async fn add_missing_columns(pool: &SqlitePool) -> Result<()> {
     add_column(pool, "items", "parts", "TEXT NOT NULL DEFAULT ''").await?;
     add_column(pool, "items", "improve_level", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column(pool, "items", "improve_fails", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column(pool, "items", "durability_lost", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column(pool, "characters", "location", "INTEGER NOT NULL DEFAULT 0").await?;
     Ok(())
 }
@@ -111,7 +112,7 @@ impl SqliteStorage {
         character: &CharacterData,
     ) -> Result<()> {
         for item in &character.items {
-            sqlx::query("INSERT INTO items (id, character_id, bag, cell, count, durability, template, param, parts, improve_level, improve_fails) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+            sqlx::query("INSERT INTO items (id, character_id, bag, cell, count, durability, template, param, parts, improve_level, improve_fails, durability_lost) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
                 .bind(item.id)
                 .bind(id)
                 .bind(item.bag)
@@ -123,6 +124,7 @@ impl SqliteStorage {
                 .bind(super::parts_text(&item.parts))
                 .bind(item.improve_level)
                 .bind(item.improve_fails)
+                .bind(item.durability_lost)
                 .execute(&mut **transaction)
                 .await?;
         }
@@ -304,8 +306,8 @@ impl Storage for SqliteStorage {
             return Ok(None);
         };
 
-        let items: Vec<(i64, i32, i32, i32, f64, i32, i32, String, i32, i32)> = sqlx::query_as(
-            "SELECT id, bag, cell, count, durability, template, param, parts, improve_level, improve_fails FROM items WHERE character_id = ? ORDER BY id",
+        let items: Vec<(i64, i32, i32, i32, f64, i32, i32, String, i32, i32, i32)> = sqlx::query_as(
+            "SELECT id, bag, cell, count, durability, template, param, parts, improve_level, improve_fails, durability_lost FROM items WHERE character_id = ? ORDER BY id",
         )
         .bind(id)
         .fetch_all(&self.pool)
@@ -388,7 +390,7 @@ impl Storage for SqliteStorage {
             vitals: life.map(|life| Vitals { values: [life, stamina, radiation, food, water], work_points }),
             items: items
                 .into_iter()
-                .map(|(id, bag, cell, count, durability, template, param, parts, improve_level, improve_fails)| ItemEntry {
+                .map(|(id, bag, cell, count, durability, template, param, parts, improve_level, improve_fails, durability_lost)| ItemEntry {
                     id,
                     bag,
                     cell,
@@ -399,6 +401,7 @@ impl Storage for SqliteStorage {
                     parts: super::parse_parts(&parts),
                     improve_level,
                     improve_fails,
+                    durability_lost,
                 })
                 .collect(),
             fish: fish
@@ -665,7 +668,7 @@ mod tests {
             vip: true,
             vip_until: 1_800_000_000,
             vitals: Some(Vitals { values: [90.0, 80.5, 70.0, 60.0, 50.0], work_points: 12.5 }),
-            items: vec![ItemEntry { id: 1, bag: 0, cell: 2, count: 10, durability: 1.5, template: 1010, param: 0, parts: [0; 4], ..Default::default() }, ItemEntry { id: 3, bag: 1, cell: 4, count: 2, durability: 1.0, template: 1309, param: 77, parts: [2, 0, 5, 3], ..Default::default() }],
+            items: vec![ItemEntry { id: 1, bag: 0, cell: 2, count: 10, durability: 1.5, template: 1010, param: 0, parts: [0; 4], ..Default::default() }, ItemEntry { id: 3, bag: 1, cell: 4, count: 2, durability: 1.0, template: 1309, param: 77, parts: [2, 0, 5, 3], improve_level: 4, improve_fails: 1, durability_lost: 6 }],
             fish: vec![CaughtFish { id: 2, species: 7, grams: 300, size_class: 1, bait: 1016, list: 0, experience: 12, traits: vec![108] }],
             appearance: vec![2, 3, 1, 4, 0, 1, 9, 8, 7, 6, 5, 4, 3, 2, 0, 0, 0, 1, 0],
             ..Default::default()

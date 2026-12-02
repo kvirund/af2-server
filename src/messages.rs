@@ -126,6 +126,8 @@ pub const ITEM_UPDATES: i32 = 181;
 pub const ITEM_MOVE: i32 = 182;
 pub const ITEM_SWAP: i32 = 184;
 pub const ITEM_MERGE: i32 = 195;
+/// C→S long the piece, long the repair kit spent on it.
+pub const ITEM_REPAIR: i32 = 198;
 /// C→S long item: a rod broke, or a short line tore away whole.
 pub const ITEM_BROKEN: i32 = 1305;
 /// C→S long line, float metres torn off.

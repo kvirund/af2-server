@@ -29,6 +29,10 @@ pub struct ItemEntry {
     /// it makes the next one likelier (see `game::improve`).
     pub improve_level: i32,
     pub improve_fails: i32,
+    /// How much the attempts that failed have taken off the piece's own top
+    /// durability, one point each: «При неудачной попытке ... вы будете терять
+    /// -1 к максимальной базовой прочности предмета» (guide 844577800).
+    pub durability_lost: i32,
 }
 
 /// How `parts` is kept: "a/b/c/d", empty for none.

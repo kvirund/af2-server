@@ -145,6 +145,12 @@ pub struct ImproveSettings {
     pub fail_percent: f64,
     /// How much dearer each level is than the one before it.
     pub money_growth: f64,
+    /// What the whole price is multiplied by on top of the client's own
+    /// `money=` factor. The client's factor alone made one step cost several
+    /// times the piece itself (ticket #10), so this is the knob that brings it
+    /// down to where the testers want it.
+    #[serde(default = "whole")]
+    pub money_factor: f64,
     /// What one level multiplies a piece's numbers by, in percent, for a
     /// `<impProc>` of 1. The client's field is a weight per number, not the
     /// percent itself: see `game::improve`.
@@ -394,6 +400,11 @@ pub struct LootItem {
 
 fn one() -> i32 {
     1
+}
+
+/// A factor that changes nothing.
+fn whole() -> f64 {
+    1.0
 }
 
 /// `config/shops.json`: item ids each base's shops sell.
