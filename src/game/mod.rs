@@ -176,12 +176,12 @@ pub(crate) fn keyed(text: &str) -> String {
 impl Player {
     fn new(data: CharacterData) -> Self {
         let now = Instant::now();
-        // Standing on the base the character was left on: a login never puts
-        // anyone afloat, and the location comes from the client's own 138.
-        let base = data.base;
+        // Where the character was left: the base, and the location of it they
+        // were standing at, which is 0 for the base itself.
+        let (base, location) = (data.base, data.location);
         Self {
             data,
-            location: travel::BASE_LOCATION,
+            location,
             base,
             bites_by_rod: HashMap::new(),
             shown_points: None,

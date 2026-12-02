@@ -13,10 +13,23 @@
 //! * `<impCost>money=1.3;wpn=1179|1|0</impCost>` — what one step costs: the
 //!   money factor and pieces of another item (1179 is «Жетон трофейщика» in
 //!   every one of the fourteen).
-//! * `<impProc>0.7|1|0</impProc>` — what one step adds to the three numbers of
-//!   `basePar`, in percent of the piece's own. A zero leaves that number alone,
-//!   which is how «Мононить-спец» (`1|0|0`) grows in test and keeps its
-//!   diameter and length.
+//! * `<impProc>0.7|1|0</impProc>` — how much of one step each of the three
+//!   numbers of `basePar` takes. A zero leaves that number alone, which is how
+//!   «Мононить-спец» (`1|0|0`) grows in test and keeps its diameter and length.
+//!   The field is a weight, not the percent itself: a step is
+//!   `growthPerLevel` percent (4) of the number for a weight of 1, and the
+//!   steps compound. That is what the guides' own numbers say. They give the
+//!   fish a line holds at «+0» and at «+15», and the heaviest is its test times
+//!   1.5: «Мононить-спец» (`1|0|0`, test 7) holds 10.5 kg at «+0» and 18.954 at
+//!   «+15», so its test went 7 -> 12.64, times 1.805 over fifteen levels. The
+//!   same 4 percent a level lands «Леска Пустошей» (`1.2|0.05|1.1`) and
+//!   «Лайн-конструкт» on their own «+15» numbers, while reading the field as the
+//!   percent itself would have given times 1.16 and left a «+15» rod almost
+//!   where it started (ticket #10).
+//!
+//! «Лайн-конструкт» is the one improvable piece with no `<impProc>` at all, and
+//! the guide has it nearly doubling its test as well, so a missing field means
+//! the first number of `basePar` grows alone, with a weight of 1.
 //!
 //! The level itself goes back to the client inside the description as
 //! `<implevel>`, which is where the client reads it from (`EKBAPCMPANI`); the
@@ -57,8 +70,13 @@ pub struct Cost {
     pub item: [i32; 2],
 }
 
-/// The per-step growth of the three `basePar` numbers, in percent.
+/// How much of one step each of the three `basePar` numbers takes.
 pub type Growth = [f64; 3];
+
+/// What a piece says when it says nothing: the first number grows alone. Only
+/// «Лайн-конструкт» leaves `<impProc>` out, and it is a line, whose first
+/// number is the test.
+const DEFAULT_GROWTH: Growth = [1.0, 0.0, 0.0];
 
 fn parse_cost(text: &str) -> Cost {
     let mut cost = Cost { money_factor: 0.0, item: [0, 0] };
@@ -97,7 +115,7 @@ pub fn cost_of(xml: &str) -> Cost {
 }
 
 pub fn growth_of(xml: &str) -> Growth {
-    parse_growth(field(xml, "impProc").unwrap_or(""))
+    field(xml, "impProc").map_or(DEFAULT_GROWTH, parse_growth)
 }
 
 /// The money one more step costs. The per-item factor is the client's; that the
@@ -131,9 +149,16 @@ fn tokens_allowed(settings: &ImproveSettings, chance: f64) -> i32 {
     ((100.0 - chance) / settings.token_percent).ceil().max(0.0) as i32
 }
 
+/// What one level multiplies a number of `basePar` by, for a given weight.
+pub fn step_of(settings: &ImproveSettings, weight: f64) -> f64 {
+    1.0 + weight * settings.growth_per_level / 100.0
+}
+
 /// The piece's description with its improvement written in: the `+N` the client
-/// reads back out of `<implevel>`, and `basePar` grown by `<impProc>` per level.
-pub fn applied(xml: &str, level: i32) -> Option<String> {
+/// reads back out of `<implevel>`, `basePar` grown by `<impProc>` per level, and
+/// the quality the icon is framed in, which the guides say changes every three
+/// levels («Каждые 3 уровня улучшения, меняют цвет предмета»).
+pub fn applied(settings: &ImproveSettings, xml: &str, level: i32) -> Option<String> {
     if level <= 0 || !improvable(xml) {
         return None;
     }
@@ -143,8 +168,8 @@ pub fn applied(xml: &str, level: i32) -> Option<String> {
             .enumerate()
             .map(|(slot, number)| {
                 let value: f64 = number.trim().replace(',', ".").parse().unwrap_or(0.0);
-                let percent = growth.get(slot).copied().unwrap_or(0.0);
-                let grown = value * (1.0 + percent / 100.0 * f64::from(level));
+                let weight = growth.get(slot).copied().unwrap_or(0.0);
+                let grown = value * step_of(settings, weight).powi(level);
                 // Numbers go back as the client writes them: whole where they
                 // are whole, three decimals at most where they are not.
                 if (grown - grown.round()).abs() < 1e-9 {
@@ -160,6 +185,10 @@ pub fn applied(xml: &str, level: i32) -> Option<String> {
     let mut out = xml.to_owned();
     if let (Some(base), Some(grown)) = (field(xml, "basePar"), grown) {
         out = out.replacen(&format!("<basePar>{base}</basePar>"), &format!("<basePar>{grown}</basePar>"), 1);
+    }
+    if let Some(quality) = field(xml, "quality") {
+        let framed = quality.parse::<i32>().unwrap_or(0) + level / 3;
+        out = out.replacen(&format!("<quality>{quality}</quality>"), &format!("<quality>{framed}</quality>"), 1);
     }
     out = out.replacen("<base>", &format!("<base><implevel>{level}</implevel>"), 1);
     Some(out)
@@ -198,8 +227,11 @@ pub async fn window(session: &mut Session, message: &AfcMessage) -> Result<Outco
     let cost = cost_of(&template);
     let money = money_for(settings, &template, item.improve_level);
     let pieces = pieces_for(&template, item.improve_level);
-    let gain = growth_of(&template)[0];
-    let quality = number(&xml, "baseQuality") as i32;
+    // The client logs these two as «paramsup» and «toquality» and shows neither:
+    // what the step adds to the piece's first number, in percent, and the
+    // quality it will be framed in once the step is taken.
+    let gain = (step_of(settings, growth_of(&template)[0]) - 1.0) * 100.0;
+    let quality = number(&xml, "quality") as i32 + (item.improve_level + 1) / 3;
 
     let mut w = AfcWriter::new();
     w.int64(id).int32(0);
@@ -272,6 +304,9 @@ pub async fn attempt(session: &mut Session, message: &AfcMessage) -> Result<Outc
 
     let worked = random::<f64>() * 100.0 < chance + settings.token_percent * f64::from(tokens);
     if let Some(item) = player.data.items.iter_mut().find(|item| item.id == id) {
+        // «При каждой попытки улучшения (удачной или не удачной), вы
+        // восстанавливаете прочность предмета» — guide 844577800.
+        item.durability = 1.0;
         if worked {
             item.improve_level += 1;
             item.improve_fails = 0;
@@ -318,6 +353,7 @@ mod tests {
             token_percent: 5.0,
             fail_percent: 5.0,
             money_growth: 1.3,
+            growth_per_level: 4.0,
         }
     }
 
@@ -375,7 +411,9 @@ mod tests {
     #[tokio::test]
     async fn a_step_is_paid_for_and_the_piece_carries_it_afterwards() {
         let mut game = Probe::with_catalog(vec![flask(), token(1179), token(1237)]).await;
-        let items = vec![carried(1, 1031, 1), carried(2, 1179, 10), carried(3, 1237, 10)];
+        let mut worn = carried(1, 1031, 1);
+        worn.durability = 0.4;
+        let items = vec![worn, carried(2, 1179, 10), carried(3, 1237, 10)];
         game.enter(CharacterData { level: 10, base: 1, money: 1_000_000, items, ..Default::default() }).await;
         game.sent();
 
@@ -390,7 +428,8 @@ mod tests {
         assert_eq!(r.int64().unwrap(), 1);
         r.int32().unwrap();
         assert_eq!(r.single().unwrap(), 75.0);
-        assert_eq!(r.single().unwrap(), 0.7);
+        // «paramsup»: 0.7 of one 4% step.
+        assert_eq!(r.single().unwrap(), 2.8);
         r.int32().unwrap();
         assert_eq!(r.int32().unwrap(), 10400);
         assert_eq!([r.int32().unwrap(), r.int32().unwrap()], [1179, 1]);
@@ -412,6 +451,9 @@ mod tests {
         let flask = player.data.items.iter().find(|item| item.id == 1).expect("the keepnet");
         assert_eq!(flask.improve_level, 1);
         assert_eq!(flask.improve_fails, 0);
+        // «При каждой попытки улучшения ... вы восстанавливаете прочность
+        // предмета» (guide 844577800): it went in at 40%.
+        assert_eq!(flask.durability, 1.0);
         // Paid: the money, one «Жетон трофейщика», and the five tokens the
         // slider would have allowed out of the ten asked for.
         assert_eq!(player.data.money, 1_000_000 - 10400);
@@ -420,7 +462,7 @@ mod tests {
         // And the client now reads «+1» and the grown test out of the description.
         let xml = inventory::item_xml(&game.session.conn.world, flask);
         assert!(xml.contains("<implevel>1</implevel>"), "{xml}");
-        assert!(xml.contains("<basePar>20140/50.5/0</basePar>"), "{xml}");
+        assert!(xml.contains("<basePar>20560/52/0</basePar>"), "{xml}");
     }
 
     /// A piece whose description says nothing about improving is left alone,
@@ -454,13 +496,63 @@ mod tests {
 
     #[test]
     fn improving_grows_the_numbers_the_client_reads() {
-        // 0.7% of 20000 a level in test, 1% of 50 in the second number, and the
-        // third is left alone because its growth is 0.
-        let plus_ten = applied(FLASK, 10).unwrap();
+        // 0.7 of a step a level on the first number, a whole step on the
+        // second, and the third left alone because its weight is 0.
+        let settings = settings();
+        let plus_ten = applied(&settings, FLASK, 10).unwrap();
         assert!(plus_ten.contains("<implevel>10</implevel>"), "{plus_ten}");
-        assert!(plus_ten.contains("<basePar>21400/55/0</basePar>"), "{plus_ten}");
+        assert!(plus_ten.contains("<basePar>26360.955/74.012/0</basePar>"), "{plus_ten}");
         // An unimproved piece keeps its description exactly as it was.
-        assert_eq!(applied(FLASK, 0), None);
-        assert_eq!(applied("<wpn_add><base><basePar>1/2/3</basePar></base></wpn_add>", 5), None);
+        assert_eq!(applied(&settings, FLASK, 0), None);
+        assert_eq!(applied(&settings, "<wpn_add><base><basePar>1/2/3</basePar></base></wpn_add>", 5), None);
+    }
+
+    /// Ticket #10 again: a «+15» rod had grown by a seventh, because the growth
+    /// read `<impProc>` as the percent itself. The guides give the fish a line
+    /// holds at «+0» and at «+15», and the heaviest of them is its test times
+    /// 1.5, so they pin the growth from the outside.
+    #[test]
+    fn a_plus_fifteen_line_holds_what_the_guides_say_it_holds() {
+        let settings = settings();
+        let test_of = |xml: &str, level: i32| -> f64 {
+            let grown = applied(&settings, xml, level).unwrap();
+            field(&grown, "basePar").unwrap().split('/').next().unwrap().parse().unwrap()
+        };
+        // «Мононить-спец+0 ... до 10,5кг, Мононить-спец+15 ... до 18,954кг»
+        // (guide 1102257736). Test 7, growth `1|0|0`.
+        let mono = "<wpn_add><base><isImproved>1</isImproved><impProc>1|0|0</impProc><basePar>7/0.28/75</basePar></base></wpn_add>";
+        assert!((test_of(mono, 15) * 1.5 - 18.954).abs() < 0.05, "{}", test_of(mono, 15));
+        // Its diameter and length are the two zeros, and they do not budge.
+        let grown = applied(&settings, mono, 15).unwrap();
+        assert!(grown.contains("/0.28/75</basePar>"), "{grown}");
+        // «Леска Пустошей 15+15 ... до 44,021кг»: `1.2|0.05|1.1` over the
+        // test of 14.4 that fourteen components of the craft make of its 6.
+        let waste = "<wpn_add><base><isImproved>1</isImproved><impProc>1.2|0.05|1.1</impProc><basePar>14.4/0.15/45</basePar></base></wpn_add>";
+        assert!((test_of(waste, 15) * 1.5 - 44.021).abs() < 0.4, "{}", test_of(waste, 15));
+    }
+
+    /// «Лайн-конструкт» is the one improvable piece with no `<impProc>`, and
+    /// the guide has it going from 14,21кг of fish at «+0» to 26,535кг at «+15»
+    /// all the same — the test of a twelve-component craft, 9.8, grown alone.
+    #[test]
+    fn a_piece_that_names_no_growth_grows_its_first_number() {
+        let settings = settings();
+        let line = "<wpn_add><base><isImproved>1</isImproved><impCost>money=0.5;wpn=1179|1|0</impCost><basePar>9.8/0.25/42</basePar></base></wpn_add>";
+        assert_eq!(growth_of(line), [1.0, 0.0, 0.0]);
+        let grown = applied(&settings, line, 15).unwrap();
+        assert!(grown.contains("<basePar>17.649/0.25/42</basePar>"), "{grown}");
+        assert!((17.649 * 1.5 - 26.535f64).abs() < 0.1);
+    }
+
+    /// «Каждые 3 уровня улучшения, меняют цвет предмета» (guide 844577800):
+    /// the frame the icon is drawn in is the item's own `<quality>`.
+    #[test]
+    fn every_third_level_reframes_the_icon() {
+        let settings = settings();
+        let rod = "<wpn_add><base><quality>0</quality><isImproved>1</isImproved><impProc>1|1|1</impProc><basePar>2.5/2.5/150</basePar></base></wpn_add>";
+        for (level, quality) in [(1, 0), (3, 1), (8, 2), (15, 5)] {
+            let grown = applied(&settings, rod, level).unwrap();
+            assert!(grown.contains(&format!("<quality>{quality}</quality>")), "+{level}: {grown}");
+        }
     }
 }

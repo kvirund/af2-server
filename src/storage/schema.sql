@@ -22,6 +22,7 @@ CREATE TABLE IF NOT EXISTS characters (
     healed_at INTEGER NOT NULL DEFAULT 0,
     vip_until INTEGER NOT NULL DEFAULT 0,
     base INTEGER NOT NULL DEFAULT 0,
+    location INTEGER NOT NULL DEFAULT 0,
     appearance BLOB NOT NULL DEFAULT x''
 );
 

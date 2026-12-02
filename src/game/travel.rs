@@ -54,6 +54,22 @@ pub(super) async fn load_base(conn: &Conn, base: i32) -> Result<()> {
     conn.send(msg::GO_TO_LOCATION, w.finish()).await
 }
 
+/// Puts the client where the character was left: on the base, or standing at
+/// one of its locations, the way an arrival from the map does it (158 and then
+/// 160). Ticket #4: coming back landed everyone on the base while the map
+/// opened on the location they had been fishing at.
+pub(super) async fn load_where_left(conn: &Conn, base: i32, location: i32) -> Result<()> {
+    if location == BASE_LOCATION {
+        return load_base(conn, base).await;
+    }
+    let mut w = AfcWriter::new();
+    w.int32(0);
+    conn.send(msg::SPAWN_POINT, w.finish()).await?;
+    let mut w = AfcWriter::new();
+    w.int32(base).int32(location).int32(0).int32(0);
+    conn.send(msg::GO_TO_LOCATION, w.finish()).await
+}
+
 fn destination<'a>(conn: &'a Conn, base: i32, location: i32) -> Option<&'a BaseSettings> {
     conn.world.settings.bases.get(&base).filter(|info| info.locations.contains(&location))
 }
@@ -168,20 +184,28 @@ pub async fn walk_on(session: &mut Session, message: &AfcMessage) -> Result<Outc
     Ok(Outcome::Answered)
 }
 
-/// Where the character now is, for this session and for the next login: the
-/// base goes into the character so that logging out on Пустоши and coming back
-/// does not land on Убежище. The location is not kept: a character always
-/// comes back standing on the base, never afloat.
+/// Where the character now is, for this session and for the next login: both
+/// the base and the location go into the character, so that logging out on
+/// Пустоши comes back on Пустоши and logging out at a fishing spot comes back
+/// at that spot (ticket #4). Death resets the location to the base itself.
 fn moved_to(player: &mut Player, base: i32, location: i32) {
     player.base = base;
     player.location = location;
     player.data.base = base;
+    player.data.location = location;
 }
 
 /// The base the character is at; one who has been nowhere starts on the
 /// starting base.
 pub(super) fn current_base(settings: &Settings, player: &Player) -> i32 {
     base_at(&settings.bases, settings.character.start_base, player.base, player.location)
+}
+
+/// The location of that base to come back to, 0 being the base itself: the one
+/// the character was left at, as long as the base still lists it.
+pub(super) fn current_location(settings: &Settings, base: i32, location: i32) -> i32 {
+    let listed = settings.bases.get(&base).is_some_and(|info| info.locations.contains(&location));
+    if listed { location } else { BASE_LOCATION }
 }
 
 /// The base a character is at: the one their location belongs to, else the one

@@ -63,6 +63,7 @@ async fn add_missing_columns(pool: &SqlitePool) -> Result<()> {
     add_column(pool, "items", "parts", "TEXT NOT NULL DEFAULT ''").await?;
     add_column(pool, "items", "improve_level", "INTEGER NOT NULL DEFAULT 0").await?;
     add_column(pool, "items", "improve_fails", "INTEGER NOT NULL DEFAULT 0").await?;
+    add_column(pool, "characters", "location", "INTEGER NOT NULL DEFAULT 0").await?;
     Ok(())
 }
 
@@ -263,7 +264,7 @@ impl Storage for SqliteStorage {
         let (life, stamina, radiation, food, water, work_points) = vitals_columns(character);
         let mut transaction = self.pool.begin().await?;
         let id = sqlx::query(
-            "INSERT INTO characters (account_id, name, level, experience, money, premium, vip, life, stamina, radiation, food, water, work_points, studying, healed_at, vip_until, base, appearance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO characters (account_id, name, level, experience, money, premium, vip, life, stamina, radiation, food, water, work_points, studying, healed_at, vip_until, base, location, appearance) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         )
         .bind(character.account)
         .bind(&character.name)
@@ -282,6 +283,7 @@ impl Storage for SqliteStorage {
         .bind(character.healed_at)
         .bind(character.vip_until)
         .bind(character.base)
+        .bind(character.location)
         .bind(&character.appearance)
         .execute(&mut *transaction)
         .await?
@@ -316,10 +318,11 @@ impl Storage for SqliteStorage {
         .fetch_all(&self.pool)
         .await?;
 
-        let (base, appearance): (i32, Vec<u8>) = sqlx::query_as("SELECT base, appearance FROM characters WHERE id = ?")
-            .bind(id)
-            .fetch_one(&self.pool)
-            .await?;
+        let (base, location, appearance): (i32, i32, Vec<u8>) =
+            sqlx::query_as("SELECT base, location, appearance FROM characters WHERE id = ?")
+                .bind(id)
+                .fetch_one(&self.pool)
+                .await?;
 
         let records: Vec<(i32, i32, i32, i32)> =
             sqlx::query_as("SELECT species, grams, location, bait FROM records WHERE character_id = ?")
@@ -424,6 +427,7 @@ impl Storage for SqliteStorage {
             studying,
             healed_at,
             base,
+            location,
             board_tasks: board_tasks
                 .into_iter()
                 .map(|(id, base, category, task, quality, title, species, bait, target, min_grams, max_grams, progress, reward, ends_at, kind)| BoardTask {
@@ -450,7 +454,7 @@ impl Storage for SqliteStorage {
     async fn save_character(&self, character: &CharacterData) -> Result<()> {
         let (life, stamina, radiation, food, water, work_points) = vitals_columns(character);
         let mut transaction = self.pool.begin().await?;
-        sqlx::query("UPDATE characters SET level = ?, experience = ?, money = ?, premium = ?, vip = ?, life = ?, stamina = ?, radiation = ?, food = ?, water = ?, work_points = ?, studying = ?, healed_at = ?, vip_until = ?, base = ? WHERE id = ?")
+        sqlx::query("UPDATE characters SET level = ?, experience = ?, money = ?, premium = ?, vip = ?, life = ?, stamina = ?, radiation = ?, food = ?, water = ?, work_points = ?, studying = ?, healed_at = ?, vip_until = ?, base = ?, location = ? WHERE id = ?")
             .bind(character.level)
             .bind(character.experience)
             .bind(character.money)
@@ -466,6 +470,7 @@ impl Storage for SqliteStorage {
             .bind(character.healed_at)
             .bind(character.vip_until)
             .bind(character.base)
+            .bind(character.location)
             .bind(character.id)
             .execute(&mut *transaction)
             .await?;
@@ -673,8 +678,10 @@ mod tests {
         character.studying = 100;
         character.healed_at = 1_700_000_000;
         // Where the character was left: the next login goes back there instead
-        // of to the starting base (ticket #4).
+        // of to the starting base, and to the spot of it rather than the camp
+        // (ticket #4).
         character.base = 3;
+        character.location = 32;
         character.quest_values.insert("holod_1".into(), 3);
         character.board_tasks.push(BoardTask { id: 900, base: 1, category: 1000, task: 2, target: 5, reward: "money=100".into(), ..Default::default() });
         character.reputation.insert(1, 450);

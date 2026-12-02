@@ -145,6 +145,11 @@ pub struct ImproveSettings {
     pub fail_percent: f64,
     /// How much dearer each level is than the one before it.
     pub money_growth: f64,
+    /// What one level multiplies a piece's numbers by, in percent, for a
+    /// `<impProc>` of 1. The client's field is a weight per number, not the
+    /// percent itself: see `game::improve`.
+    #[serde(default)]
+    pub growth_per_level: f64,
 }
 
 #[derive(Debug, Deserialize)]

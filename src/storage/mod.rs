@@ -142,6 +142,9 @@ pub struct CharacterData {
     /// The base the character was last at, to come back to on the next login;
     /// 0 for a character who has not been anywhere yet.
     pub base: i32,
+    /// The location of that base the character was last at, to come back to
+    /// standing where they left off; 0 is the base itself.
+    pub location: i32,
     /// VIP for good, set by hand in the database: the bought patent is `vip_until`.
     pub vip: bool,
     /// When the bought VIP patent ends, Unix seconds; 0 for never bought.

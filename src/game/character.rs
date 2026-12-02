@@ -260,6 +260,11 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     // (`BaseLogic`: `int num = 1; if (player != null) num = player.base`), which
     // is how a relog landed on Убежище (ticket #4).
     let base = travel::current_base(&world.settings, player);
+    let location = travel::current_location(&world.settings, base, player.location);
+    // A location the base no longer lists is dropped here as well, so that the
+    // session agrees with what the client was told.
+    player.location = location;
+    player.data.location = location;
     send_details(&session.conn, player, msg::CHARACTER_DETAILS).await?;
     travel::send_base_list(&session.conn).await?;
     travel::send_base_details(&session.conn, base).await?;
@@ -273,8 +278,10 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     keepnet::send_all(&session.conn, player).await?;
     board::enter(&session.conn, player).await?;
     super::mail::enter(&session.conn, player).await?;
-    travel::load_base(&session.conn, base).await?;
-    session.conn.log(&format!("   -> 100, 145, 150, 180, 174, 175, 160 entered as {character_id} on base {base}"));
+    travel::load_where_left(&session.conn, base, location).await?;
+    session.conn.log(&format!(
+        "   -> 100, 145, 150, 180, 174, 175, 160 entered as {character_id} on base {base} location {location}"
+    ));
     Ok(Outcome::Answered)
 }
 
@@ -444,6 +451,36 @@ mod tests {
         // The base in 150 and in the character's own details is the same one.
         assert_eq!(probe::ints(&sent, msg::BASE_DETAILS, 1), [left_on]);
         assert_eq!(details_base(&probe::last(&sent, msg::CHARACTER_DETAILS)), left_on);
+    }
+
+    /// Ticket #4, the third time: the base came back but the location did not,
+    /// so the map opened on the spot the character had been fishing at while
+    /// the character itself stood at the base's camp.
+    #[tokio::test]
+    async fn entering_the_world_comes_back_to_the_spot_it_left() {
+        let mut game = Probe::new().await;
+        // Left the game standing at location 61 of Карасиный пруд.
+        let (left_on, spot) = (6, 61);
+        let data = CharacterData { level: 10, base: left_on, location: spot, ..Default::default() };
+        assert_eq!(game.enter(data).await, Outcome::Answered);
+
+        let sent = game.sent();
+        let ids = probe::ids(&sent);
+        // An arrival, as from the map: the spawn point, then the location.
+        assert_eq!(ids.last(), Some(&msg::GO_TO_LOCATION));
+        assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [left_on, spot]);
+        assert_eq!(probe::ints(&sent, msg::SPAWN_POINT, 1), [0]);
+        assert_eq!(probe::ints(&sent, msg::BASE_DETAILS, 1), [left_on]);
+
+        // A location the base does not list any more leaves the character on
+        // the base, and the session agrees with what the client was told.
+        let mut game = Probe::new().await;
+        let data = CharacterData { level: 10, base: left_on, location: 999, ..Default::default() };
+        assert_eq!(game.enter(data).await, Outcome::Answered);
+        let sent = game.sent();
+        assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [left_on, 0]);
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!((player.location, player.data.location), (0, 0));
     }
 
     /// Ticket #4 again: the client keeps the base and the location on the

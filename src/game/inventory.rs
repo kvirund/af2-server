@@ -67,7 +67,7 @@ pub fn item_xml(world: &World, item: &ItemEntry) -> String {
     let xml = built.as_deref().unwrap_or(xml);
     // The improvement grows `basePar`, so it goes in before `param`, which
     // names one of those numbers outright (a line's length left on the spool).
-    let improved = improve::applied(xml, item.improve_level);
+    let improved = improve::applied(&world.settings.improve, xml, item.improve_level);
     let xml = improved.as_deref().unwrap_or(xml);
     with_param(xml, item.param, param_slot(template.map_or(0, |template| template.kind))).into_owned()
 }
