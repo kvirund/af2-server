@@ -42,7 +42,7 @@ mod travel;
 mod vip;
 mod vitals;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -127,6 +127,11 @@ pub struct Player {
     /// The base and point whose gathering bar is running.
     pub harvesting: Option<(i32, i32)>,
     pub landed: HashMap<i64, CaughtFish>,
+    /// Landed fish that set a personal record of their species. The record
+    /// itself is written when the fish comes out of the water, so that letting
+    /// it go does not leave the species without one; keeping such a fish is
+    /// what the three times experience is for.
+    pub records_landed: HashSet<i64>,
     /// The kind of rod each landed fish came on, for quest tasks.
     pub rod_kinds: HashMap<i64, i32>,
     /// The dialog file whose window is open; the client's answers do not say.
@@ -178,6 +183,7 @@ impl Player {
             shown_points: None,
             harvesting: None,
             landed: HashMap::new(),
+            records_landed: HashSet::new(),
             rod_kinds: HashMap::new(),
             dialog: None,
             last_tick: now,

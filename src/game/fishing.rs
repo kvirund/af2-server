@@ -616,7 +616,11 @@ pub async fn landed(session: &mut Session, message: &AfcMessage) -> Result<Outco
         experience: experience_for(progression, bite.grams, bite.size_class, education),
         traits: traits_for(&conn.world.settings.fishing.traits, bite.species, bite.grams, &mut random),
     };
-    let is_record = bite.grams > player.data.records.get(&bite.species).map_or(0, |record| record.grams);
+    // The record of a species is the heaviest the character has ever caught of
+    // it, whether it went into the keepnet or back into the water, so it is
+    // written here and not on keeping (ticket #5: a species whose fish were all
+    // let go kept no record, and every catch of it was a first catch again).
+    let is_record = fish.grams > player.data.records.get(&fish.species).map_or(0, |record| record.grams);
     let record = if is_record { progression.record_experience_factor } else { 1 };
     let shown = (f64::from(fish.experience * record) * vip::multiplier(&player.data, conn.world.settings.vip.experience_percent)).round() as i32;
 
@@ -627,6 +631,14 @@ pub async fn landed(session: &mut Session, message: &AfcMessage) -> Result<Outco
     conn.send(msg::FISH_LANDED, w.finish()).await?;
 
     conn.log(&format!("   -> 1130 landed species {} {} g as fish {}, worth {shown} exp", fish.species, fish.grams, fish.id));
+    if is_record {
+        player.records_landed.insert(fish.id);
+        player.data.records.insert(fish.species, Record { grams: fish.grams, location: player.location, bait: fish.bait });
+        let mut w = AfcWriter::new();
+        w.int32(fish.species).int32(fish.grams).int32(0);
+        conn.send(msg::PERSONAL_RECORD, w.finish()).await?;
+        conn.save(player).await?;
+    }
     let effort = &conn.world.settings.vitals;
     vitals::tire(player, effort.stamina_per_fish + effort.stamina_per_kg * fish.grams as f32 / 1000.0);
     vitals::reward_catch(effort, player, fish.grams);
@@ -660,14 +672,8 @@ pub async fn kept(session: &mut Session, message: &AfcMessage) -> Result<Outcome
         return Ok(Outcome::Unanswered);
     };
 
-    let is_record = fish.grams > player.data.records.get(&fish.species).map_or(0, |record| record.grams);
-    if is_record {
-        let record = Record { grams: fish.grams, location: player.location, bait: fish.bait };
-        player.data.records.insert(fish.species, record);
-        let mut w = AfcWriter::new();
-        w.int32(fish.species).int32(fish.grams).int32(0);
-        conn.send(msg::PERSONAL_RECORD, w.finish()).await?;
-    }
+    // Whether it was a record was settled when it came out of the water.
+    let is_record = player.records_landed.remove(&id);
 
     let settings = &conn.world.settings;
     let record = if is_record { settings.progression.record_experience_factor } else { 1 };
@@ -698,7 +704,8 @@ pub async fn kept(session: &mut Session, message: &AfcMessage) -> Result<Outcome
 mod tests {
     use super::*;
     use crate::config::{Catalog, CatalogItem};
-    use crate::game::probe::Probe;
+    use crate::afc::AfcReader;
+    use crate::game::probe::{self, Probe};
 
     fn item(id: i32, kind: i32, klevprop: &str) -> CatalogItem {
         let xml = format!(
@@ -749,6 +756,97 @@ mod tests {
         // One bait on the rig and nothing it can catch: no bite and no chance.
         let (none, best) = hooked(world, &character, &rig[..1], 0, || 0.0);
         assert!(none.is_none() && best == 0.0);
+    }
+
+    /// Issue #5 again: a catch on the second or third hook was said to count as
+    /// a first catch, worth three times the experience. The x3 is the personal
+    /// record, and a record is of a species, whatever hook it came from: the
+    /// same fish is worth three times as much only while the species has
+    /// nothing bigger behind it.
+    #[tokio::test]
+    async fn three_times_the_experience_is_the_record_of_a_species_and_nothing_else() {
+        // The same 200 g roach, once with a bigger one on record and once with
+        // a smaller one, caught on the third hook both times.
+        let plain = kept_experience(400).await;
+        let first = kept_experience(100).await;
+        assert!(plain > 0);
+        assert_eq!(first, plain * 3);
+        // A second one of the same weight is no record either.
+        assert_eq!(kept_experience(200).await, plain);
+    }
+
+    /// A fish let go still counts: that is the whole of ticket #5's follow-up.
+    #[tokio::test]
+    async fn a_fish_put_back_in_the_water_keeps_its_record() {
+        let roach = Species {
+            id: 39,
+            name: "Плотва".into(),
+            small_grams: 50,
+            large_grams: 500,
+            trophy_grams: 1000,
+            share: 1.0,
+            ..species()
+        };
+        let mut game = Probe::with_world(Vec::new(), FishTable::for_tests(vec![roach], 1)).await;
+        let mut character = CharacterData { level: 10, base: 1, ..Default::default() };
+        character.records.insert(39, Record { grams: 100, location: 1, bait: 1010 });
+        game.enter(character).await;
+        game.sent();
+
+        let player = game.session.player.as_mut().expect("in the game");
+        player.bites_by_rod.insert(0, Bite { species: 39, grams: 300, size_class: 0, bait: 1010, bait_item: 0 });
+        let mut w = AfcWriter::new();
+        w.int32(0);
+        game.client(msg::FISH_LANDED, w.finish()).await;
+
+        // Out of the water and never put in the keepnet: the record is the
+        // character's all the same, and the client was told (106).
+        let sent = game.sent();
+        assert_eq!(probe::ints(&sent, msg::PERSONAL_RECORD, 2), [39, 300]);
+        let player = game.session.player.as_ref().expect("in the game");
+        let record = player.data.records.get(&39).expect("a record for the roach");
+        assert_eq!(record.grams, 300);
+        assert!(player.data.fish.is_empty(), "the fish was never kept");
+    }
+
+    /// Lands a 200 g roach on a character whose record for роach is `record`
+    /// grams, keeps it, and gives back the experience 1135 awarded.
+    async fn kept_experience(record: i32) -> i32 {
+        let roach = Species {
+            id: 39,
+            name: "Плотва".into(),
+            small_grams: 50,
+            large_grams: 500,
+            trophy_grams: 1000,
+            share: 1.0,
+            ..species()
+        };
+        let species = roach.id;
+        let mut game = Probe::with_world(Vec::new(), FishTable::for_tests(vec![roach], 1)).await;
+        let mut character = CharacterData { level: 10, base: 1, ..Default::default() };
+        character.records.insert(species, Record { grams: record, location: 1, bait: 1010 });
+        game.enter(character).await;
+        game.sent();
+
+        let player = game.session.player.as_mut().expect("in the game");
+        player.location = 1;
+        // What the third hook left on the rod, as `bite` records it.
+        player.bites_by_rod.insert(0, Bite { species, grams: 200, size_class: 0, bait: 1010, bait_item: 0 });
+
+        let mut w = AfcWriter::new();
+        w.int32(0);
+        assert_eq!(game.client(msg::FISH_LANDED, w.finish()).await, Outcome::Answered);
+        let sent = game.sent();
+        let landed = probe::last(&sent, msg::FISH_LANDED);
+        let mut r = AfcReader::new(&landed);
+        r.int32().expect("the rod");
+        let fish = r.int64().expect("the fish id");
+
+        let mut w = AfcWriter::new();
+        w.int64(fish);
+        assert_eq!(game.client(msg::FISH_KEPT, w.finish()).await, Outcome::Answered);
+        let sent = game.sent();
+        probe::ints(&sent, msg::FISH_KEPT, 1)[0]
     }
 
     /// The hook and the mix in the water each name their fish, and the species'

@@ -251,10 +251,19 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     // The base the character was left on, not the one everyone starts at: it
     // goes into 150 (its locations), into the character's own details and, last
     // of all, into 160, which is what actually puts the client on it.
+    //
+    // The details (100) come first, before anything about the base: that is the
+    // message that gives the client its own character, and a client that has
+    // just been started has none until it arrives. Its 150 handler begins by
+    // writing to the character («spawn point 0»), so 150 before 100 threw a
+    // NullReferenceException there and the base's locations were lost; worse,
+    // the base scene falls back to base 1 when the character is missing
+    // (`BaseLogic`: `int num = 1; if (player != null) num = player.base`), which
+    // is how a relog landed on Убежище (ticket #4).
     let base = travel::current_base(&world.settings, player);
+    send_details(&session.conn, player, msg::CHARACTER_DETAILS).await?;
     travel::send_base_list(&session.conn).await?;
     travel::send_base_details(&session.conn, base).await?;
-    send_details(&session.conn, player, msg::CHARACTER_DETAILS).await?;
     if vip::active(&player.data) {
         vip::send_icon(&session.conn, &player.data).await?;
     }
@@ -266,7 +275,7 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     board::enter(&session.conn, player).await?;
     super::mail::enter(&session.conn, player).await?;
     travel::load_base(&session.conn, base).await?;
-    session.conn.log(&format!("   -> 145, 150, 100, 180, 174, 175, 160 entered as {character_id}"));
+    session.conn.log(&format!("   -> 100, 145, 150, 180, 174, 175, 160 entered as {character_id} on base {base}"));
     Ok(Outcome::Answered)
 }
 
@@ -283,7 +292,11 @@ async fn send_details(conn: &Conn, player: &Player, message_id: i32) -> Result<(
     w.int64(character.experience).int64(progression.experience_needed(character.level, perks::effects(conn, player).level_cost));
     w.int64(character.money).int64(character.premium);
     w.string("");
-    w.int32(travel::current_base(settings, player)).int32(0); // base, location
+    // Base and location. The client keeps both on the character itself and the
+    // map reads them from there, so an update (102) has to name the location the
+    // character is really at: writing 0 told the client it was standing on the
+    // base every time its money or experience changed.
+    w.int32(travel::current_base(settings, player)).int32(player.location);
     w.int32(titles::shown(character)).int64(0);
 
     // An int the client reads and never uses, then each scale as float value,
@@ -416,8 +429,12 @@ mod tests {
         let ids = probe::ids(&sent);
         // The catalogue of bases, then the one base, then the character.
         let order = |id| ids.iter().position(|sent| *sent == id).unwrap_or_else(|| panic!("no {id} sent"));
+        // The character first of all: a client that has just been started has
+        // none, and its 150 handler writes to the character before reading the
+        // base, so the base scene fell back to base 1 (ticket #4 again).
+        assert_eq!(ids.first(), Some(&msg::CHARACTER_DETAILS));
+        assert!(order(msg::CHARACTER_DETAILS) < order(msg::BASE_LIST));
         assert!(order(msg::BASE_LIST) < order(msg::BASE_DETAILS));
-        assert!(order(msg::BASE_DETAILS) < order(msg::CHARACTER_DETAILS));
         // 151 loads the scene without saying which base: it is not enough, and
         // the server sends it nowhere.
         assert!(!ids.contains(&151), "entry sent 151: {ids:?}");
@@ -430,8 +447,33 @@ mod tests {
         assert_eq!(details_base(&probe::last(&sent, msg::CHARACTER_DETAILS)), left_on);
     }
 
+    /// Ticket #4 again: the client keeps the base and the location on the
+    /// character itself, and the map reads them from there, so an update has to
+    /// say where the character really is.
+    #[tokio::test]
+    async fn an_update_names_the_location_the_character_is_at() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 10, base: 4, ..Default::default() }).await;
+        // Standing on the base, entry says so: location 0.
+        let sent = game.sent();
+        assert_eq!(details_place(&probe::last(&sent, msg::CHARACTER_DETAILS)), (4, 0));
+
+        // Afloat on one of that base's locations.
+        game.session.player.as_mut().expect("in the game").location = 44;
+        let player = game.session.player.take().expect("in the game");
+        send_update(&game.session.conn, &player).await.unwrap();
+        game.session.player = Some(player);
+        let sent = game.sent();
+        assert_eq!(details_place(&probe::last(&sent, msg::CHARACTER_UPDATE)), (4, 44));
+    }
+
     /// Where `send_details` writes the base, as the client reads it.
     fn details_base(payload: &[u8]) -> i32 {
+        details_place(payload).0
+    }
+
+    /// The base and the location out of a character record.
+    fn details_place(payload: &[u8]) -> (i32, i32) {
         let mut r = AfcReader::new(payload);
         r.int64().unwrap();
         r.string().unwrap();
@@ -442,7 +484,7 @@ mod tests {
             r.int64().unwrap();
         }
         r.string().unwrap();
-        r.int32().unwrap()
+        (r.int32().unwrap(), r.int32().unwrap())
     }
 
     #[test]
