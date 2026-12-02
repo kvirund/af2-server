@@ -272,6 +272,40 @@ async fn add_report(conn: &Conn, player: &mut Player, chain_index: usize) -> Res
     Ok(())
 }
 
+/// Puts back the lines of a taken step that are missing from the list. A step
+/// is done only when every one of its lines is there and full, so a step short
+/// of one waits for ever. Before 0.12.7 the pages took quest lines off the list
+/// one at a time (ticket #12), which left characters standing in front of an
+/// NPC with nothing to finish.
+async fn restore_lines(conn: &Conn, player: &mut Player, chain_index: usize) -> Result<bool> {
+    let world = conn.world.clone();
+    let chain = &world.settings.quests.chains[chain_index];
+    let Some(step) = chain.steps.get(step_of(&player.data, chain)) else {
+        return Ok(false);
+    };
+    let mut added = Vec::new();
+    for spec in &step.tasks {
+        let there = player
+            .data
+            .board_tasks
+            .iter()
+            .any(|task| task.category == category_of(chain, spec) && task.task == spec.task);
+        if !there {
+            let line = record(chain, spec, conn.world.store.next_id().await?);
+            player.data.board_tasks.push(line.clone());
+            added.push(line);
+        }
+    }
+    if added.is_empty() {
+        return Ok(false);
+    }
+    conn.save(player).await?;
+    board::send_tasks(conn, msg::TASK_UPDATES, &added.iter().collect::<Vec<_>>()).await?;
+    board::send_events(conn, &added.iter().map(|task| (TAKEN, task.id)).collect::<Vec<_>>()).await?;
+    conn.log(&format!("   quest {}: {} line(s) of the taken step were missing, put back", chain.name, added.len()));
+    Ok(true)
+}
+
 /// Gives the reward, drops the step's lines and moves on.
 async fn reward(conn: &Conn, player: &mut Player, chain_index: usize) -> Result<()> {
     let world = conn.world.clone();
@@ -371,6 +405,9 @@ async fn settle(conn: &Conn, player: &mut Player) -> Result<()> {
                     }
                     conn.save(player).await?;
                     conn.log(&format!("   quest {}: the step was taken without recipes {missing:?}, given now", chain.name));
+                }
+                if restore_lines(conn, player, index).await? {
+                    moved = true;
                 }
             }
             if !taken && step.offer.is_none() {
@@ -947,6 +984,28 @@ mod tests {
         assert_eq!(after.len(), 2, "the step is handed out again, whole");
         assert!(after.iter().all(|id| !before.contains(id)), "with new lines");
         assert_eq!(player.data.experience, 0, "and nothing is paid for it");
+    }
+
+    /// A step waits for all of its lines, so one missing left it unfinishable
+    /// and the character in front of an NPC with nothing to do. The pages took
+    /// lines off one at a time before 0.12.7, so the missing ones come back.
+    #[tokio::test]
+    async fn a_taken_step_short_of_a_line_gets_it_back() {
+        let tasks = vec![
+            QuestTask { task: 1, species: 95, count: 1, ..Default::default() },
+            QuestTask { task: 2, species: 37, count: 1, ..Default::default() },
+        ];
+        let mut game = with_chain(tasks, 0).await;
+        let player = game.session.player.as_mut().expect("in the game");
+        let gone = player.data.board_tasks.remove(0).id;
+
+        let conn = &game.session.conn;
+        settle(conn, player).await.unwrap();
+
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(player.data.board_tasks.len(), 2, "the step is whole again");
+        assert!(player.data.board_tasks.iter().all(|task| task.id != gone), "with a new line, not the old one");
+        assert_eq!(value(&player.data, "quest_проба"), 0, "and it is not paid for");
     }
 
     fn fish(species: i32, grams: i32, size_class: i32, bait: i32) -> CaughtFish {
