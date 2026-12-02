@@ -29,7 +29,7 @@ mod panels;
 #[cfg(test)]
 pub mod probe;
 pub mod perks;
-mod quests;
+pub mod quests;
 mod rating;
 mod refining;
 pub mod reputation;

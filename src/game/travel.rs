@@ -193,6 +193,11 @@ fn moved_to(player: &mut Player, base: i32, location: i32) {
     player.location = location;
     player.data.base = base;
     player.data.location = location;
+    // The client blanks the panel's radiation and aggressive environment when
+    // it loads the new place, so they have to be said again even when they have
+    // not changed — two points of the same base read the same, and the panel
+    // stayed at zero until the next login (ticket #11).
+    player.environment = None;
 }
 
 /// The base the character is at; one who has been nowhere starts on the
@@ -318,6 +323,38 @@ mod tests {
         let sent = game.sent();
         assert_eq!(probe::ids(&sent), vec![msg::BASE_DETAILS, msg::SPAWN_POINT, msg::GO_TO_LOCATION]);
         assert_eq!(probe::ints(&sent, msg::GO_TO_LOCATION, 2), [4, 44]);
+    }
+
+    /// Ticket #11: the panel's radiation and aggressive environment are only
+    /// sent when they change, and two points of one base read the same, so a
+    /// trip between them left the panel at zero until the next login. The move
+    /// itself has to forget what was last shown.
+    #[tokio::test]
+    async fn a_trip_says_the_environment_again_even_where_it_reads_the_same() {
+        use crate::game::vitals;
+        use std::time::{Duration, Instant};
+
+        // Two fishing points of Пустошь, which read the same at any hour.
+        const ONE: i32 = 31;
+        const ANOTHER: i32 = 32;
+
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 10, base: AWAY, location: ONE, ..Default::default() }).await;
+
+        // The first tick of a session says it; the second has nothing to say.
+        async fn ticked(game: &mut Probe) -> bool {
+            game.session.player.as_mut().expect("in the game").last_tick = Instant::now() - Duration::from_secs(600);
+            vitals::tick(&mut game.session).await.unwrap();
+            probe::ids(&game.sent()).contains(&msg::WEATHER)
+        }
+        assert!(ticked(&mut game).await, "the panel is told where the character stands");
+        assert!(!ticked(&mut game).await, "and not told again for nothing");
+
+        let player = game.session.player.as_mut().expect("in the game");
+        let conn = &game.session.conn;
+        teleport(conn, player, AWAY, ANOTHER).await.unwrap();
+        game.sent();
+        assert!(ticked(&mut game).await, "but told again after a trip, same numbers or not");
     }
 
     fn base(locations: Vec<i32>) -> BaseSettings {

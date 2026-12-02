@@ -394,6 +394,90 @@ async fn settle(conn: &Conn, player: &mut Player) -> Result<()> {
     }
 }
 
+/// The chain a line in the list belongs to: the one whose step asks for it, or
+/// whose step adds it as the «Поговорить с ...» line.
+fn chain_of<'a>(settings: &'a QuestSettings, task: &BoardTask) -> Option<(usize, &'a QuestChain)> {
+    settings.chains.iter().enumerate().find(|(_, chain)| {
+        chain.steps.iter().any(|step| {
+            step.tasks.iter().any(|spec| category_of(chain, spec) == task.category && spec.task == task.task) || is_report(chain, step, task)
+        })
+    })
+}
+
+/// The name of the chain a line belongs to, for the pages' list of tasks.
+pub fn chain_named(settings: &QuestSettings, task: &BoardTask) -> Option<String> {
+    chain_of(settings, task).map(|(_, chain)| chain.name.clone())
+}
+
+/// Counts a quest line as done from outside the game (the pages' «Засчитать»).
+/// A board line carries its own reward and the board closes it; these belong to
+/// a chain, so the chain has to close them — closing one the board's way left
+/// the chain where it was and the NPC still asking for the task (ticket #12).
+/// The «Поговорить с ...» line stands for the talk itself, so finishing it pays
+/// the step the way answering the NPC would.
+///
+/// `None` when the line is not a quest's, and the board takes it from there.
+pub(super) async fn finish_line(conn: &Conn, player: &mut Player, id: i64) -> Result<Option<Result<String, String>>> {
+    let world = conn.world.clone();
+    let settings = &world.settings.quests;
+    let Some(task) = player.data.board_tasks.iter().find(|task| task.id == id && is_quest(task)).cloned() else {
+        return Ok(None);
+    };
+    let Some((index, chain)) = chain_of(settings, &task) else {
+        return Ok(None);
+    };
+    let step = chain.steps.get(step_of(&player.data, chain));
+    let report = step.filter(|step| is_report(chain, step, &task));
+
+    if let Some(line) = player.data.board_tasks.iter_mut().find(|line| line.id == id) {
+        line.progress = line.target.max(1);
+        let full = line.clone();
+        conn.save(player).await?;
+        send_changed(conn, &[full]).await?;
+    }
+    if let Some(step) = report {
+        if !reward_fits(conn, player, &step.reward) {
+            return Ok(Some(Err(format!("награда за шаг цепочки «{}» не помещается в рюкзак", chain.name))));
+        }
+        reward(conn, player, index).await?;
+    }
+    settle(conn, player).await?;
+    conn.log(&format!("   quest {} line {id} counted from the pages", chain.name));
+    Ok(Some(Ok(format!("задание {id} цепочки «{}» засчитано", chain.name))))
+}
+
+/// Takes a quest step back from outside the game (the pages' «Снять»). The
+/// whole step goes, not the one line: a step waits for all of its lines, so
+/// dropping one of them would leave it unfinishable. The chain forgets the step
+/// was taken, and offers it again.
+///
+/// `None` when the line is not a quest's.
+pub(super) async fn drop_line(conn: &Conn, player: &mut Player, id: i64) -> Result<Option<String>> {
+    let world = conn.world.clone();
+    let settings = &world.settings.quests;
+    let Some(task) = player.data.board_tasks.iter().find(|task| task.id == id && is_quest(task)).cloned() else {
+        return Ok(None);
+    };
+    let Some((_, chain)) = chain_of(settings, &task) else {
+        return Ok(None);
+    };
+    let Some(step) = chain.steps.get(step_of(&player.data, chain)) else {
+        return Ok(None);
+    };
+    let mut gone: Vec<i64> = lines_of(&player.data, chain, step).map(|line| line.id).collect();
+    gone.extend(player.data.board_tasks.iter().filter(|line| is_report(chain, step, line)).map(|line| line.id));
+    if !gone.contains(&id) {
+        gone.push(id);
+    }
+    player.data.board_tasks.retain(|line| !gone.contains(&line.id));
+    player.data.quest_values.insert(taken_key(chain), 0);
+    conn.save(player).await?;
+    board::send_events(conn, &gone.iter().map(|id| (REMOVE, *id)).collect::<Vec<_>>()).await?;
+    settle(conn, player).await?;
+    conn.log(&format!("   quest {} step taken back from the pages", chain.name));
+    Ok(Some(format!("шаг цепочки «{}» снят, она предложит его заново", chain.name)))
+}
+
 /// Whether the chain's NPC has something new to say: a step to offer, or a
 /// page with no tasks before it. Done tasks with a report line show the
 /// client's check mark instead; done tasks without one light the «!» too.
@@ -770,6 +854,100 @@ async fn boat_answer(conn: &Conn, player: &mut Player, answer: i32) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::FishTable;
+    use crate::game::probe::Probe;
+
+    /// A chain of one step with `tasks` lines and no pages at all: it is taken
+    /// as soon as the character enters and paid as soon as the lines are full.
+    async fn with_chain(tasks: Vec<QuestTask>, report: i32) -> Probe {
+        let chain = QuestChain {
+            name: "проба".into(),
+            dialog: 1,
+            category: 7,
+            steps: vec![QuestStep {
+                tasks,
+                report,
+                done: (report > 0).then_some(crate::config::QuestPage { node: 1, answer: 1, decline: 0 }),
+                reward: QuestReward { experience: 500, ..Default::default() },
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut game = Probe::tuned(Vec::new(), FishTable::for_tests(Vec::new(), 0), |settings| {
+            settings.quests.chains = vec![chain];
+        })
+        .await;
+        game.enter(CharacterData { level: 10, ..Default::default() }).await;
+        game.sent();
+        game
+    }
+
+    /// The pages' «Засчитать» on a quest line (ticket #12). The line sits in
+    /// the same list as the board's, and closing it the board's way paid its
+    /// own empty reward and left the chain where it was, so the NPC went on
+    /// asking for the task. The chain has to close it.
+    #[tokio::test]
+    async fn counting_a_quest_line_from_the_pages_pays_the_step() {
+        let mut game = with_chain(vec![QuestTask { task: 1, species: 95, count: 3, ..Default::default() }], 0).await;
+        let player = game.session.player.as_mut().expect("in the game");
+        let line = player.data.board_tasks.first().expect("the step's line").clone();
+        assert_eq!((line.category, line.progress, line.target), (7, 0, 3));
+
+        let conn = &game.session.conn;
+        let told = finish_line(conn, player, line.id).await.unwrap();
+        assert!(told.expect("a quest line, not the board's").is_ok());
+
+        let player = game.session.player.as_ref().expect("in the game");
+        assert!(player.data.board_tasks.is_empty(), "the line goes with the reward");
+        assert_eq!(value(&player.data, "quest_проба"), 1, "the step is rewarded");
+        assert_eq!(player.data.experience, 500);
+    }
+
+    /// A step that ends in «Поговорить с ...» is paid by the talk, so counting
+    /// that line stands for the talk itself.
+    #[tokio::test]
+    async fn counting_the_report_line_pays_the_step_as_the_talk_would() {
+        let mut game = with_chain(vec![QuestTask { task: 1, species: 95, count: 1, ..Default::default() }], 9).await;
+        let player = game.session.player.as_mut().expect("in the game");
+        let line = player.data.board_tasks.first().expect("the step's line").clone();
+        let conn = &game.session.conn;
+        finish_line(conn, player, line.id).await.unwrap().expect("a quest line").expect("counted");
+
+        let player = game.session.player.as_mut().expect("in the game");
+        let report = player.data.board_tasks.iter().find(|task| task.task == 9).expect("the report line").clone();
+        assert_eq!(value(&player.data, "quest_проба"), 0, "the step waits for the talk");
+        let conn = &game.session.conn;
+        finish_line(conn, player, report.id).await.unwrap().expect("a quest line").expect("counted");
+
+        let player = game.session.player.as_ref().expect("in the game");
+        assert!(player.data.board_tasks.is_empty());
+        assert_eq!(value(&player.data, "quest_проба"), 1);
+        assert_eq!(player.data.experience, 500);
+    }
+
+    /// «Снять» takes the whole step back: it waits for all of its lines, so one
+    /// line short would leave it unfinishable. This step has no offer page, so
+    /// the chain hands it straight out again, with new lines.
+    #[tokio::test]
+    async fn dropping_a_quest_line_takes_the_step_back() {
+        let tasks = vec![
+            QuestTask { task: 1, species: 95, count: 1, ..Default::default() },
+            QuestTask { task: 2, species: 37, count: 1, ..Default::default() },
+        ];
+        let mut game = with_chain(tasks, 0).await;
+        let player = game.session.player.as_mut().expect("in the game");
+        let before: Vec<i64> = player.data.board_tasks.iter().map(|task| task.id).collect();
+        assert_eq!(before.len(), 2);
+
+        let conn = &game.session.conn;
+        drop_line(conn, player, before[0]).await.unwrap().expect("a quest line");
+
+        let player = game.session.player.as_ref().expect("in the game");
+        let after: Vec<i64> = player.data.board_tasks.iter().map(|task| task.id).collect();
+        assert_eq!(after.len(), 2, "the step is handed out again, whole");
+        assert!(after.iter().all(|id| !before.contains(id)), "with new lines");
+        assert_eq!(player.data.experience, 0, "and nothing is paid for it");
+    }
 
     fn fish(species: i32, grams: i32, size_class: i32, bait: i32) -> CaughtFish {
         CaughtFish { id: 1, species, grams, size_class, bait, list: 0, experience: 1, traits: Vec::new() }

@@ -23,6 +23,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 use crate::game::advisor::{self, Forecast, Rod, Spot, Tackle};
 use crate::game::fishing;
+use crate::game::quests;
 use crate::game::{LastCast, death, keepnet};
 use crate::storage::CharacterData;
 use crate::world::{World, Worlds};
@@ -436,14 +437,16 @@ fn items(world: &World) -> Vec<ItemRef> {
     rows
 }
 
-/// The board tabs, as the client names them.
-fn tab_name(category: i32) -> String {
-    match category {
+/// The board tabs, as the client names them; a quest's line is not on the
+/// board at all, so it names its chain instead.
+fn tab_name(world: &World, task: &crate::storage::BoardTask) -> String {
+    match task.category {
         1000 => "Доход".into(),
         1010 => "Ресурсы".into(),
         1020 => "Опыт и реп.".into(),
         1100 => "Ежедневные".into(),
-        other => format!("таб {other}"),
+        other => quests::chain_named(&world.settings.quests, task)
+            .map_or_else(|| format!("таб {other}"), |chain| format!("квест «{chain}»")),
     }
 }
 
@@ -535,7 +538,7 @@ async fn character(world: &World, id: i64) -> Result<Option<String>> {
         .map(|task| TaskRow {
             id: task.id,
             base_name: base_name(world, task.base),
-            tab_name: tab_name(task.category),
+            tab_name: tab_name(world, task),
             quality: task.quality,
             about: about_task(world, task),
             target: task.target,

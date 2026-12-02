@@ -48,10 +48,19 @@ impl Probe {
 
     /// The same with fish in the water as well, for a test about the bite.
     pub async fn with_world(items: Vec<CatalogItem>, fish: FishTable) -> Self {
+        Self::tuned(items, fish, |_| ()).await
+    }
+
+    /// The same with the shipped settings changed first, for a test about a
+    /// rule that lives in another file — the quest chains of `quests.json`,
+    /// which the server merges in at startup and this harness does not read.
+    pub async fn tuned(items: Vec<CatalogItem>, fish: FishTable, tune: impl FnOnce(&mut Settings)) -> Self {
+        let mut settings = shipped_settings();
+        tune(&mut settings);
         let store = SqliteStorage::in_memory().await.expect("a database in memory");
         let account = store.account_for("probe").await.expect("an account");
         let world = World::new(
-            shipped_settings(),
+            settings,
             fish,
             Catalog::new(items),
             Vec::new(),

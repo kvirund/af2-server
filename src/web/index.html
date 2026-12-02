@@ -356,7 +356,7 @@ const VIEWS = [
   { id: 'fish', title: 'Рыбы', icon: 'fish', hint: 'Выбери рыбу — покажу, где она живёт и на что её ловить.' },
   { id: 'tackle', title: 'Снасти', icon: 'rod', hint: 'Собранные удочки персонажа, что они выдерживают и где с ними лучше всего.' },
   { id: 'players', title: 'Игроки', icon: 'people', hint: 'Кто сейчас в игре и все персонажи сервера.' },
-  { id: 'edit', title: 'Правка', icon: 'wrench', hint: 'Поставить уровень, деньги, эрги и репутацию, выдать предмет, закрыть задание с доски.' },
+  { id: 'edit', title: 'Правка', icon: 'wrench', hint: 'Поставить уровень, деньги, эрги и репутацию, выдать предмет, засчитать задание с доски или квест.' },
 ];
 const GOALS = [
   { id: 'money', title: 'Деньги', icon: 'coin', unit: 'кр./ч' },
@@ -958,11 +958,11 @@ async function viewEdit(box) {
   <div class="card table-card"><table><thead><tr><th>Фракция</th><th class="r">Уровень</th><th class="r">Очки</th><th class="r">До следующего</th></tr></thead><tbody>
     ${one.reputation.map((row) => `<tr><td>${esc(row.name || `фракция ${row.faction}`)}</td><td class="r">${row.level}</td><td class="r">${n0.format(row.points)}</td><td class="r">${row.needed ? n0.format(row.needed) : '—'}</td></tr>`).join('')}
   </tbody></table></div>
-  <div class="section-title"><h2>Задания с доски</h2><span>${one.tasks.length ? one.tasks.length : ''}</span></div>
+  <div class="section-title"><h2>Задания</h2><span>${one.tasks.length ? one.tasks.length : ''}</span></div>
   ${one.tasks.length ? `<div class="card table-card"><table><thead><tr><th>Задание</th><th>База</th><th>Доска</th><th class="r">Прогресс</th><th>Награда</th><th></th></tr></thead><tbody>
     ${one.tasks.map((row) => `<tr><td>${esc(row.about)}</td><td>${esc(row.baseName)}</td><td>${esc(row.tabName)}</td><td class="r">${n0.format(row.progress)} / ${n0.format(row.target)}</td><td class="muted">${esc(row.reward)}</td>
       <td><div class="edit-row"><button class="btn" data-admin="finish" data-task="${row.id}">Засчитать</button><button class="btn" data-admin="drop" data-task="${row.id}">Снять</button></div></td></tr>`).join('')}
-  </tbody></table></div>` : empty('Заданий нет', 'Взятые с доски задания появятся здесь.')}`;
+  </tbody></table></div>` : empty('Заданий нет', 'Взятые с доски задания и шаги квестов появятся здесь.')}`;
 }
 
 /* Routing */

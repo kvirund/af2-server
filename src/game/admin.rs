@@ -18,7 +18,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use tokio::sync::{Notify, mpsc};
 
-use super::{Conn, Player, Session, active, board, character, inventory, reputation};
+use super::{Conn, Player, Session, active, board, character, inventory, quests, reputation};
 use crate::world::{AdminAction, AdminJob, Worlds};
 
 /// The connection number an offline change logs under; the game's own start at 1.
@@ -132,27 +132,35 @@ async fn apply(session: &mut Session, action: &AdminAction) -> Result<Result<Str
 }
 
 /// Pays a task's reward and takes it off the list, as counting the last fish
-/// toward it would have.
+/// toward it would have. A quest's line sits in the same list but belongs to a
+/// chain, so it goes to the chain instead (ticket #12).
 async fn finish_task(session: &mut Session, id: i64) -> Result<Result<String, String>> {
     let player = active(&mut session.player)?;
+    let conn = &session.conn;
+    if let Some(told) = quests::finish_line(conn, player, id).await? {
+        return Ok(told);
+    }
     let Some(index) = player.data.board_tasks.iter().position(|task| task.id == id) else {
         return Ok(Err(format!("задания {id} у персонажа нет")));
     };
     let task = player.data.board_tasks.remove(index);
-    let conn = &session.conn;
     board::pay_and_close(conn, player, &task).await?;
     conn.save(player).await?;
     Ok(Ok(format!("задание {id} засчитано, выдано «{}»", task.reward)))
 }
 
-/// Takes a task off the list and pays nothing.
+/// Takes a task off the list and pays nothing; a quest's line takes its whole
+/// step back, since the step waits for all of its lines.
 async fn drop_task(session: &mut Session, id: i64) -> Result<Result<String, String>> {
     let player = active(&mut session.player)?;
+    let conn = &session.conn;
+    if let Some(told) = quests::drop_line(conn, player, id).await? {
+        return Ok(Ok(told));
+    }
     let Some(index) = player.data.board_tasks.iter().position(|task| task.id == id) else {
         return Ok(Err(format!("задания {id} у персонажа нет")));
     };
     let task = player.data.board_tasks.remove(index);
-    let conn = &session.conn;
     board::close_without_reward(conn, &task).await?;
     conn.save(player).await?;
     Ok(Ok(format!("задание {id} снято без награды")))

@@ -120,16 +120,19 @@
     // они фиолетовые, «уникальные для каждой рыбы» (анонс 2018-10-11), в отличие от зелёных
     // признаков вида. Пустой species — любой вид, minClass — с какого весового класса
     // (2 трофей, 3 уникальная), luck — поднимает ли шанс удача. Проценты придуманы:
-    // в клиенте от них только названия.
+    // в клиенте от них только названия. Первые числа (25 и 1,5) оказались щедрыми:
+    // с 18 очками удачи фиолетовый признак был у девяти рыб из восемнадцати (тикет #9),
+    // поэтому все они втрое меньше. «Красная икра» (108) не тронута: она не от удачи,
+    // просит лососевых тяжелее 3 кг и идёт в рецепт разделки.
     "traits": [
-      { "trait": 100, "species": [], "minClass": 2, "percent": 25, "luck": true },
-      { "trait": 101, "species": [], "percent": 1.5, "luck": true },
-      { "trait": 102, "species": [], "percent": 1.5, "luck": true },
-      { "trait": 103, "species": [], "percent": 1.5, "luck": true },
-      { "trait": 104, "species": [], "percent": 1.5, "luck": true },
-      { "trait": 105, "species": [], "percent": 1.5, "luck": true },
-      { "trait": 106, "species": [], "percent": 1.5, "luck": true },
-      { "trait": 107, "species": [], "percent": 1.5, "luck": true },
+      { "trait": 100, "species": [], "minClass": 2, "percent": 8, "luck": true },
+      { "trait": 101, "species": [], "percent": 0.5, "luck": true },
+      { "trait": 102, "species": [], "percent": 0.5, "luck": true },
+      { "trait": 103, "species": [], "percent": 0.5, "luck": true },
+      { "trait": 104, "species": [], "percent": 0.5, "luck": true },
+      { "trait": 105, "species": [], "percent": 0.5, "luck": true },
+      { "trait": 106, "species": [], "percent": 0.5, "luck": true },
+      { "trait": 107, "species": [], "percent": 0.5, "luck": true },
       { "trait": 108, "species": [48, 50, 59, 65, 74, 88, 95, 136, 436, 486, 504], "minGrams": 3000, "percent": 30 }
     ]
   },
