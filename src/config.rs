@@ -76,6 +76,12 @@ pub struct FishingSettings {
     pub trophy_depth_cm: f64,
     pub deep_trophy_multiplier: f64,
     pub top_weight_factor: f64,
+    /// Уникальная: the share of the catch that comes up above the heaviest
+    /// ordinary fish of its species, and how far above it such a fish can go.
+    #[serde(default)]
+    pub unique_share: f64,
+    #[serde(default)]
+    pub unique_weight_factor: f64,
     pub near_bottom_cm: f64,
     pub near_bottom_bonus: f64,
     pub away_from_bottom_factor: f64,
@@ -108,9 +114,37 @@ pub struct FishingSettings {
 pub struct TraitSettings {
     #[serde(rename = "trait")]
     pub trait_id: i32,
+    /// The species that may carry it; an empty list is every species.
+    #[serde(default)]
     pub species: Vec<i32>,
+    #[serde(default)]
     pub min_grams: i32,
+    /// The size class the fish has to reach: 0 any, 2 a trophy, 3 a unique.
+    #[serde(default)]
+    pub min_class: i32,
     pub percent: f64,
+    /// Whether luck multiplies the chance, as it does for trophies.
+    #[serde(default)]
+    pub luck: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImproveSettings {
+    /// The «+N» a piece stops at; the client greys the menu item out at 15.
+    pub max_level: i32,
+    /// The chance of success at «+0», what each level takes off it, and the
+    /// floor it never falls below, all in percent.
+    pub base_percent: f64,
+    pub percent_per_level: f64,
+    pub min_percent: f64,
+    /// «Жетон улучшения» and what one of them adds to the chance.
+    pub token_item: i32,
+    pub token_percent: f64,
+    /// What an attempt that failed adds to the next one's chance.
+    pub fail_percent: f64,
+    /// How much dearer each level is than the one before it.
+    pub money_growth: f64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -442,6 +476,7 @@ pub struct Settings {
     pub character: CharacterSettings,
     pub fishing: FishingSettings,
     pub progression: ProgressionSettings,
+    pub improve: ImproveSettings,
     pub fish_market: FishMarketSettings,
     pub bags: BagSettings,
     pub shop: ShopSettings,

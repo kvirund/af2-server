@@ -203,7 +203,7 @@ mod tests {
     #[tokio::test]
     async fn a_thrown_ball_feeds_the_spot_and_leaves_the_stack_shorter() {
         let mut game = Probe::with_catalog(vec![ready_mix()]).await;
-        let stack = ItemEntry { id: 7, bag: 7, cell: 0, count: 3, durability: 1.0, template: 1491, param: 0, parts: [0; 4] };
+        let stack = ItemEntry { id: 7, bag: 7, cell: 0, count: 3, durability: 1.0, template: 1491, param: 0, parts: [0; 4], ..Default::default() };
         game.enter(CharacterData { level: 10, base: 1, items: vec![stack], ..Default::default() }).await;
         game.sent();
 

@@ -381,7 +381,7 @@ mod tests {
     #[tokio::test]
     async fn a_second_helping_straight_away_is_held_back() {
         let mut game = Probe::with_catalog(vec![bread()]).await;
-        let piece = |id| ItemEntry { id, bag: 4, cell: id as i32, count: 1, durability: 1.0, template: 9001, param: 0, parts: [0; 4] };
+        let piece = |id| ItemEntry { id, bag: 4, cell: id as i32, count: 1, durability: 1.0, template: 9001, param: 0, parts: [0; 4], ..Default::default() };
         let empty = Vitals { values: [100.0, 0.0, 100.0, 0.0, 100.0], work_points: 0.0 };
         game.enter(CharacterData { level: 10, base: 1, items: vec![piece(1), piece(2)], vitals: Some(empty), ..Default::default() })
             .await;

@@ -52,7 +52,7 @@ const FULL_DEMAND: f32 = 1.0;
 pub fn write_fish(w: &mut AfcWriter, fish: &CaughtFish, mutants: &[i32]) {
     w.int64(fish.id).int32(fish.species).int32(fish.grams);
     w.int32(fish.size_class).int32(fish.bait).int32(fish.list);
-    w.boolean(false).boolean(fish.size_class == TROPHY_CLASS).boolean(mutants.contains(&fish.species));
+    w.boolean(false).boolean(fish.size_class >= TROPHY_CLASS).boolean(mutants.contains(&fish.species));
     // Individual traits, then species types (not kept: no recipe asks for one).
     w.string(&traits_text(&fish.traits)).string("");
 }
@@ -137,10 +137,13 @@ pub async fn swap_keepnets(session: &mut Session) -> Result<Outcome> {
 /// The rarer the species, the dearer it sells.
 fn price_per_kg(market: &FishMarketSettings, largest_share: f64, species: &Species, size_class: i32) -> i32 {
     let rarity = (largest_share / species.share).sqrt();
-    let size = match size_class {
-        TROPHY_CLASS => market.trophy_price_factor,
-        LARGE_CLASS => market.large_price_factor,
-        _ => 1.0,
+    // A unique (class 3) is a trophy of its species and more: it sells as one.
+    let size = if size_class >= TROPHY_CLASS {
+        market.trophy_price_factor
+    } else if size_class == LARGE_CLASS {
+        market.large_price_factor
+    } else {
+        1.0
     };
     (market.base_price_per_kg * rarity * size).round() as i32
 }

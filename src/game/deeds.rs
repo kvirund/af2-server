@@ -57,7 +57,7 @@ fn counts(deed: &Deed, fish: &CaughtFish, rod_kind: Option<i32>) -> bool {
     (deed.species.is_empty() || deed.species.contains(&fish.species))
         && fish.grams >= deed.min_grams
         && (deed.max_grams == 0 || fish.grams <= deed.max_grams)
-        && (!deed.trophy || fish.size_class == TROPHY_CLASS)
+        && (!deed.trophy || fish.size_class >= TROPHY_CLASS)
         && (deed.rod_kind == 0 || rod_kind == Some(deed.rod_kind))
         && (!deed.unique || !fish.traits.is_empty())
 }

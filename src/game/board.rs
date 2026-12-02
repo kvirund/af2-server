@@ -528,7 +528,7 @@ fn counts_for(task: &BoardTask, fish: &CaughtFish) -> i32 {
     let fits = (task.species == 0 || task.species == fish.species)
         && fish.grams >= task.min_grams
         && (task.max_grams == 0 || fish.grams <= task.max_grams)
-        && (task.task != TROPHIES || fish.size_class == TROPHY_CLASS)
+        && (task.task != TROPHIES || fish.size_class >= TROPHY_CLASS)
         && (task.task != WEIGHT_ON_BAIT || fish.bait == task.bait);
     match (fits, is_weighed(task.task)) {
         (false, _) => 0,

@@ -10,7 +10,7 @@ use async_trait::async_trait;
 
 pub use sqlite::SqliteStorage;
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct ItemEntry {
     pub id: i64,
     pub bag: i32,
@@ -24,6 +24,11 @@ pub struct ItemEntry {
     /// A thing built in «Конструирование»: the extra parts of components A,
     /// B and C, then the «Механик» level of its maker. Zeros for everything else.
     pub parts: [i32; 4],
+    /// «Улучшение»: the `+N` of this one piece, 0..15, and how many attempts
+    /// have failed since the last success. A failed attempt is not wasted —
+    /// it makes the next one likelier (see `game::improve`).
+    pub improve_level: i32,
+    pub improve_fails: i32,
 }
 
 /// How `parts` is kept: "a/b/c/d", empty for none.

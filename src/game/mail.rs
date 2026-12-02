@@ -335,7 +335,7 @@ mod tests {
 
     #[test]
     fn the_attachment_line_names_money_and_items() {
-        let item = |id| ItemEntry { id, bag: 0, cell: 0, count: 1, durability: 1.0, template: 1001, param: 0, parts: [0; 4] };
+        let item = |id| ItemEntry { id, bag: 0, cell: 0, count: 1, durability: 1.0, template: 1001, param: 0, parts: [0; 4], ..Default::default() };
         let letter = Letter { money: 250, items: vec![item(7), item(9)], ..Default::default() };
         assert_eq!(attachment_line(&letter), "money=250;weapon=7;weapon=9");
         assert_eq!(attachment_line(&Letter::default()), "");

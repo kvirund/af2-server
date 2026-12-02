@@ -20,6 +20,12 @@ use crate::world::World;
 use crate::messages as msg;
 use crate::storage::{CaughtFish, ItemEntry, Record};
 
+/// Уникальная: the client's fourth weight class, above the trophy one, and the
+/// only one that goes over the heaviest ordinary fish of a species. The name
+/// comes from the client itself, which calls a fish of class 3 «Уникальная»
+/// (`fwgt_uniq`), and the guides say luck lifts the chance of a trophy and of a
+/// unique alike («незначительно влияет на шанс поимки трофейной и уникальной рыбы»).
+pub const UNIQUE_CLASS: i32 = 3;
 pub const TROPHY_CLASS: i32 = 2;
 pub const LARGE_CLASS: i32 = 1;
 
@@ -400,8 +406,14 @@ pub(super) fn roll_weight(settings: &FishingSettings, species: &Species, depth: 
     let large = f64::from(species.large_grams);
     let small = f64::from(species.small_grams);
 
-    if roll < trophy_share {
-        (lerp(trophy, trophy * settings.top_weight_factor, point * point), TROPHY_CLASS)
+    // The unique share is counted inside the trophy one: a unique is the top of
+    // the trophy roll, not a class of its own that trophies have to make room for.
+    let unique_share = trophy_share * settings.unique_share;
+    let top = trophy * settings.top_weight_factor;
+    if roll < unique_share {
+        (lerp(top, trophy * settings.unique_weight_factor, point * point), UNIQUE_CLASS)
+    } else if roll < trophy_share {
+        (lerp(trophy, top, point * point), TROPHY_CLASS)
     } else if roll < trophy_share + settings.large_share {
         (lerp(large, trophy - 1.0, point), LARGE_CLASS)
     } else {
@@ -538,7 +550,7 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     // formula on the bite we send here, dips the float and keeps the signal
     // quiet. Rolling it here too halved the chances of everything in between —
     // a 142 g fish reached the signal a quarter of the time instead of half.
-    player.bites_by_rod.insert(rod, Bite { species: species.id, grams, size_class, bait, bait_item: bait_id });
+    player.bites_by_rod.insert(rod, Bite { species: species.id, grams, size_class, bait, bait_item: bait_id, luck });
 
     let small = f64::from(species.small_grams);
     let top = f64::from(species.trophy_grams) * settings.top_weight_factor;
@@ -572,20 +584,35 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     Ok(Outcome::Answered)
 }
 
-/// The individual traits a fish comes up with, each rolled on its own.
-fn traits_for(traits: &[TraitSettings], species: i32, grams: i32, roll: &mut impl FnMut() -> f64) -> Vec<i32> {
+/// The individual traits a fish comes up with, each rolled on its own. An empty
+/// species list means every species, and `luck` multiplies the chance of the
+/// ones marked for it, the way it does the trophy share.
+fn traits_for(
+    traits: &[TraitSettings],
+    species: i32,
+    grams: i32,
+    size_class: i32,
+    luck: f64,
+    roll: &mut impl FnMut() -> f64,
+) -> Vec<i32> {
     traits
         .iter()
-        .filter(|one| one.species.contains(&species) && grams >= one.min_grams && roll() * 100.0 < one.percent)
+        .filter(|one| {
+            let of_species = one.species.is_empty() || one.species.contains(&species);
+            let chance = one.percent * if one.luck { luck } else { 1.0 };
+            of_species && grams >= one.min_grams && size_class >= one.min_class && roll() * 100.0 < chance
+        })
         .map(|one| one.trait_id)
         .collect()
 }
 
 pub fn experience_for(progression: &ProgressionSettings, grams: i32, size_class: i32, education: f64) -> i32 {
-    let size = match size_class {
-        TROPHY_CLASS => progression.trophy_experience_factor,
-        LARGE_CLASS => progression.large_experience_factor,
-        _ => 1.0,
+    let size = if size_class >= TROPHY_CLASS {
+        progression.trophy_experience_factor
+    } else if size_class == LARGE_CLASS {
+        progression.large_experience_factor
+    } else {
+        1.0
     };
     let base = progression.experience_per_fish + progression.experience_per_kg * f64::from(grams) / 1000.0;
     ((base * size * education).round() as i32).max(1)
@@ -614,7 +641,7 @@ pub async fn landed(session: &mut Session, message: &AfcMessage) -> Result<Outco
         bait: bite.bait,
         list: keepnet::IN_USE_LIST,
         experience: experience_for(progression, bite.grams, bite.size_class, education),
-        traits: traits_for(&conn.world.settings.fishing.traits, bite.species, bite.grams, &mut random),
+        traits: traits_for(&conn.world.settings.fishing.traits, bite.species, bite.grams, bite.size_class, bite.luck, &mut random),
     };
     // The record of a species is the heaviest the character has ever caught of
     // it, whether it went into the keepnet or back into the water, so it is
@@ -794,7 +821,7 @@ mod tests {
         game.sent();
 
         let player = game.session.player.as_mut().expect("in the game");
-        player.bites_by_rod.insert(0, Bite { species: 39, grams: 300, size_class: 0, bait: 1010, bait_item: 0 });
+        player.bites_by_rod.insert(0, Bite { species: 39, grams: 300, size_class: 0, bait: 1010, bait_item: 0, luck: 1.0 });
         let mut w = AfcWriter::new();
         w.int32(0);
         game.client(msg::FISH_LANDED, w.finish()).await;
@@ -831,7 +858,7 @@ mod tests {
         let player = game.session.player.as_mut().expect("in the game");
         player.location = 1;
         // What the third hook left on the rod, as `bite` records it.
-        player.bites_by_rod.insert(0, Bite { species, grams: 200, size_class: 0, bait: 1010, bait_item: 0 });
+        player.bites_by_rod.insert(0, Bite { species, grams: 200, size_class: 0, bait: 1010, bait_item: 0, luck: 1.0 });
 
         let mut w = AfcWriter::new();
         w.int32(0);
@@ -873,8 +900,7 @@ mod tests {
             durability: 1.0,
             template,
             param: 0,
-            parts: [0; 4],
-        };
+            parts: [0; 4], ..Default::default() };
         let character = CharacterData { items: vec![piece(1, 20, 1010)], ..Default::default() };
         let cast = |tackle: klevprop::Pull| Cast {
             base: 1,
@@ -906,7 +932,7 @@ mod tests {
         let mix = item(1491, 38, "3/1010/3");
         let game = Probe::with_catalog(vec![hook, mix]).await;
         let world = &game.session.conn.world;
-        let piece = |cell, template| ItemEntry { id: i64::from(cell), bag: 100, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4] };
+        let piece = |cell, template| ItemEntry { id: i64::from(cell), bag: 100, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4], ..Default::default() };
         let items = vec![piece(10, 1467), piece(GROUNDBAIT_CELL, 1491)];
         let pull = tackle_pull(world, &items, 100);
         assert_eq!(pull, klevprop::Pull::of(&world.catalog.get(1467).unwrap().xml));
@@ -949,19 +975,45 @@ mod tests {
             max_stamina: 60.0,
             hardy_stamina_factor: 1.4,
             tackle_weight_factor: 1.5,
+            unique_share: 0.1,
+            unique_weight_factor: 2.5,
             match_perk: 195,
             match_items: vec![1376],
             traits: vec![],
         }
     }
 
+    fn one_trait(trait_id: i32, species: Vec<i32>, min_grams: i32, min_class: i32, percent: f64, luck: bool) -> TraitSettings {
+        TraitSettings { trait_id, species, min_grams, min_class, percent, luck }
+    }
+
     #[test]
     fn caviar_comes_only_in_big_fish_of_its_species() {
-        let caviar = [TraitSettings { trait_id: 108, species: vec![95], min_grams: 3000, percent: 50.0 }];
-        assert_eq!(traits_for(&caviar, 95, 3500, &mut || 0.2), vec![108]);
-        assert!(traits_for(&caviar, 95, 3500, &mut || 0.7).is_empty());
-        assert!(traits_for(&caviar, 95, 2900, &mut || 0.0).is_empty());
-        assert!(traits_for(&caviar, 7, 9000, &mut || 0.0).is_empty());
+        let caviar = [one_trait(108, vec![95], 3000, 0, 50.0, false)];
+        assert_eq!(traits_for(&caviar, 95, 3500, 0, 1.0, &mut || 0.2), vec![108]);
+        assert!(traits_for(&caviar, 95, 3500, 0, 1.0, &mut || 0.7).is_empty());
+        assert!(traits_for(&caviar, 95, 2900, 0, 1.0, &mut || 0.0).is_empty());
+        assert!(traits_for(&caviar, 7, 9000, 0, 1.0, &mut || 0.0).is_empty());
+    }
+
+    #[test]
+    fn a_unique_trait_goes_on_any_species_and_luck_lifts_its_chance() {
+        // «Синяя чешуйка»: no species of its own, no weight of its own, and
+        // luck multiplies the chance the way it does the trophy share.
+        let scale = [one_trait(101, Vec::new(), 0, 0, 2.0, true)];
+        assert_eq!(traits_for(&scale, 7, 100, 0, 1.0, &mut || 0.015), vec![101]);
+        assert!(traits_for(&scale, 7, 100, 0, 1.0, &mut || 0.025).is_empty());
+        assert_eq!(traits_for(&scale, 7, 100, 0, 2.0, &mut || 0.035), vec![101]);
+    }
+
+    #[test]
+    fn big_fish_asks_for_a_trophy() {
+        // «Большая рыба» is the trait of the heavy end of a species, so an
+        // ordinary fish never carries it however the roll falls.
+        let big = [one_trait(100, Vec::new(), 0, TROPHY_CLASS, 100.0, false)];
+        assert!(traits_for(&big, 7, 9000, LARGE_CLASS, 1.0, &mut || 0.0).is_empty());
+        assert_eq!(traits_for(&big, 7, 9000, TROPHY_CLASS, 1.0, &mut || 0.0), vec![100]);
+        assert_eq!(traits_for(&big, 7, 9000, UNIQUE_CLASS, 1.0, &mut || 0.0), vec![100]);
     }
 
     fn species() -> Species {
@@ -999,6 +1051,30 @@ mod tests {
     }
 
     #[test]
+    fn a_unique_is_the_only_fish_above_the_species_ceiling() {
+        // Ticket #9: nothing ever came up heavier than the ordinary ceiling
+        // (trophy x topWeightFactor). The unique class is what goes above it,
+        // from there to trophy x uniqueWeightFactor, and it is the top of the
+        // trophy roll, so trophies keep their share.
+        let (settings, species) = (settings(), species());
+        let ceiling = (f64::from(species.trophy_grams) * settings.top_weight_factor) as i32;
+        assert_eq!(roll_weight(&settings, &species, 50.0, 1.0, 0.005, 0.0), (ceiling, UNIQUE_CLASS));
+        assert_eq!(roll_weight(&settings, &species, 50.0, 1.0, 0.005, 1.0), (12500, UNIQUE_CLASS));
+        // Every other roll stays at or below the ceiling.
+        for roll in [0.05, 0.2, 0.9] {
+            let (grams, class) = roll_weight(&settings, &species, 50.0, 1.0, roll, 1.0);
+            assert!(grams <= ceiling && class < UNIQUE_CLASS, "{roll}: {grams} g, class {class}");
+        }
+    }
+
+    #[test]
+    fn luck_lifts_the_unique_share_with_the_trophy_one() {
+        let (settings, species) = (settings(), species());
+        assert_eq!(roll_weight(&settings, &species, 50.0, 1.0, 0.015, 0.0).1, TROPHY_CLASS);
+        assert_eq!(roll_weight(&settings, &species, 50.0, 2.0, 0.015, 0.0).1, UNIQUE_CLASS);
+    }
+
+    #[test]
     fn deep_water_doubles_trophies() {
         let (settings, species) = (settings(), species());
         assert_eq!(roll_weight(&settings, &species, 400.0, 1.0, 0.15, 0.0).1, TROPHY_CLASS);
@@ -1018,7 +1094,7 @@ mod tests {
         let mut settings = settings();
         settings.match_perk = 195;
         settings.match_items = vec![1376, 1384];
-        let piece = |id: i64, cell: i32, template: i32| ItemEntry { id, bag: 100, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4] };
+        let piece = |id: i64, cell: i32, template: i32| ItemEntry { id, bag: 100, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4], ..Default::default() };
         let bait = piece(50, 20, 1089);
         // Бамбук-4 with a match reel: the skill is about rods, not reels.
         let ordinary = vec![piece(1, 1, 1061), piece(2, 2, 1384), bait.clone()];
@@ -1074,7 +1150,7 @@ mod tests {
     }
 
     fn held(id: i64, bag: i32, cell: i32, template: i32) -> ItemEntry {
-        ItemEntry { id, bag, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4] }
+        ItemEntry { id, bag, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4], ..Default::default() }
     }
 
     #[test]

@@ -577,7 +577,7 @@ mod tests {
     }
 
     fn held(id: i64, template: i32, count: i32, bag: i32) -> ItemEntry {
-        ItemEntry { id, bag, cell: 0, count, durability: 1.0, template, param: 0, parts: [0; 4] }
+        ItemEntry { id, bag, cell: 0, count, durability: 1.0, template, param: 0, parts: [0; 4], ..Default::default() }
     }
 
     fn needing(ingredients: Vec<[f64; 6]>) -> Recipe {

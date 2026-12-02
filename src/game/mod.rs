@@ -17,6 +17,7 @@ pub mod fishing;
 mod fridge;
 mod generator;
 mod groundbait;
+pub mod improve;
 mod klevprop;
 mod gathering;
 pub mod inventory;
@@ -113,6 +114,9 @@ pub struct Bite {
     pub size_class: i32,
     pub bait: i32,
     pub bait_item: i64,
+    /// What luck was worth on the cast that hooked it: the unique traits are
+    /// rolled when the fish is landed, and luck lifts their chance too.
+    pub luck: f64,
 }
 
 /// A character in play. `data` is what gets saved; the rest lasts one session.
@@ -335,6 +339,8 @@ pub async fn handle(session: &mut Session, message: &AfcMessage) -> Result<Outco
         msg::HARVEST_START => gathering::start(session, message).await,
         msg::HARVEST_FINISH => gathering::finish(session, message).await,
         msg::REFINE => refining::refine(session, message).await,
+        msg::IMPROVE_WINDOW => improve::window(session, message).await,
+        msg::IMPROVE_RESULT => improve::attempt(session, message).await,
         msg::STORAGE => panels::storage(session).await,
         msg::BAG_PRICE => panels::bag_price(session, message).await,
         msg::BAG_BOUGHT => panels::buy_cells(session, message).await,

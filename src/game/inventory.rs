@@ -4,7 +4,7 @@
 use anyhow::Result;
 use chrono::{Local, Months};
 
-use super::{Conn, Outcome, Player, Session, active, character, crafting, panels, perks};
+use super::{Conn, Outcome, Player, Session, active, character, crafting, improve, panels, perks};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{BagSettings, CatalogItem};
 use crate::messages as msg;
@@ -58,13 +58,17 @@ fn template_length(xml: &str) -> Option<f64> {
     xml[start..end].trim().parse().ok()
 }
 
-/// The piece's own description: its template's, with what it was built from
-/// and its `param` written in.
+/// The piece's own description: its template's, with what it was built from,
+/// its «Улучшение» and its `param` written in.
 pub fn item_xml(world: &World, item: &ItemEntry) -> String {
     let template = world.catalog.get(item.template);
     let xml = template.map_or("", |template| template.xml.as_str());
     let built = crafting::built_xml(&world.settings, &world.recipes, xml, item.template, item.parts);
     let xml = built.as_deref().unwrap_or(xml);
+    // The improvement grows `basePar`, so it goes in before `param`, which
+    // names one of those numbers outright (a line's length left on the spool).
+    let improved = improve::applied(xml, item.improve_level);
+    let xml = improved.as_deref().unwrap_or(xml);
     with_param(xml, item.param, param_slot(template.map_or(0, |template| template.kind))).into_owned()
 }
 
@@ -882,8 +886,7 @@ async fn place(conn: &Conn, player: &mut Player, item: &CatalogItem, purchase: P
             durability: item.durability,
             template: item.id,
             param: purchase.param,
-            parts: purchase.parts,
-        };
+            parts: purchase.parts, ..Default::default() };
         player.data.items.push(entry.clone());
         changed.push(entry);
     }
@@ -927,7 +930,7 @@ mod tests {
     }
 
     fn held(id: i64, cell: i32, template: i32) -> ItemEntry {
-        ItemEntry { id, bag: 1, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4] }
+        ItemEntry { id, bag: 1, cell, count: 1, durability: 1.0, template, param: 0, parts: [0; 4], ..Default::default() }
     }
 
     #[test]
@@ -958,7 +961,7 @@ mod tests {
     }
 
     fn stack(id: i64, bag: i32, cell: i32, count: i32, template: i32) -> ItemEntry {
-        ItemEntry { id, bag, cell, count, durability: 1.0, template, param: 0, parts: [0; 4] }
+        ItemEntry { id, bag, cell, count, durability: 1.0, template, param: 0, parts: [0; 4], ..Default::default() }
     }
 
     #[test]
@@ -1160,7 +1163,7 @@ mod tests {
 
     #[test]
     fn pieces_are_taken_across_carried_stacks_but_not_from_storage() {
-        let stack = |id, bag, count| ItemEntry { id, bag, cell: id as i32, count, durability: 1.0, template: 1167, param: 0, parts: [0; 4] };
+        let stack = |id, bag, count| ItemEntry { id, bag, cell: id as i32, count, durability: 1.0, template: 1167, param: 0, parts: [0; 4], ..Default::default() };
         let mut character = CharacterData { items: vec![stack(1, 1, 3), stack(2, 52, 10), stack(3, 2, 4)], ..Default::default() };
         assert_eq!(pieces_carried(&character, 1167), 7);
         assert_eq!(take_carried(&mut character, 1167, 8), None);
