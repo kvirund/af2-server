@@ -1086,10 +1086,19 @@ mod tests {
         let last = kardan.steps.last().expect("a step");
         assert!(last.reward.flags.contains(&"act_prof_100".to_string()), "his last step opens the profile");
 
+        let kinds = ["act_prof_100", "act_prof_101", "act_prof_102"];
+        for kind in kinds {
+            assert!(last.reward.flags.contains(&kind.to_string()), "{kind}: every rod gets the second profile");
+        }
+
         let mut character = CharacterData::default();
-        assert_eq!(icon_values(&settings, &character)["act_prof_100"], 0, "one profile until the quest");
-        character.quest_values.insert("act_prof_100".into(), 1);
-        assert_eq!(icon_values(&settings, &character)["act_prof_100"], 1, "two once it is paid");
+        let values = icon_values(&settings, &character);
+        assert!(kinds.iter().all(|kind| values[*kind] == 0), "one profile until the quest");
+        for kind in kinds {
+            character.quest_values.insert(kind.into(), 1);
+        }
+        let values = icon_values(&settings, &character);
+        assert!(kinds.iter().all(|kind| values[*kind] == 1), "two once it is paid");
     }
 
     /// Whoever finished the quest before the flag existed has the step behind
@@ -1106,7 +1115,9 @@ mod tests {
         game.enter(done).await;
 
         let player = game.session.player.as_ref().expect("in the game");
-        assert_eq!(value(&player.data, "act_prof_100"), 1, "the profile Кардан paid for");
+        for kind in ["act_prof_100", "act_prof_101", "act_prof_102"] {
+            assert_eq!(value(&player.data, kind), 1, "{kind}: the profile Кардан paid for");
+        }
     }
 
     #[test]

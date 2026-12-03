@@ -128,6 +128,9 @@ pub const ITEM_SWAP: i32 = 184;
 pub const ITEM_MERGE: i32 = 195;
 /// C→S long the piece, long the repair kit spent on it.
 pub const ITEM_REPAIR: i32 = 198;
+/// C→S int the rod kind's own group (100 float, 101 feeder, 102 spinning),
+/// int the tackle profile picked in it. Needs no answer.
+pub const ROD_PROFILE: i32 = 1012;
 /// C→S long item: a rod broke, or a short line tore away whole.
 pub const ITEM_BROKEN: i32 = 1305;
 /// C→S long line, float metres torn off.

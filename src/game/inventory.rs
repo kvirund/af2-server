@@ -429,6 +429,39 @@ pub fn mend_improved(world: &World, character: &mut CharacterData) -> usize {
     mended
 }
 
+/// The three kinds of rod, each with its own tackle profiles: 0 float,
+/// 1 bottom, 2 spinning. The client assembles the `profile`-th tackle of kind
+/// `kind` in bag `100 + profile * 100 + kind` (`BOIKJDICEMF`), and keeps the
+/// profile it is on in the value `act_orderb_<kind>`.
+const ROD_KINDS: i32 = 3;
+const MOST_PROFILES: i32 = 6;
+
+/// The value the client keeps the chosen profile of a kind of rod in.
+pub(super) fn profile_key(kind: i32) -> String {
+    format!("act_orderb_{kind}")
+}
+
+/// Client case 1012: int the kind's own group (100, 101, 102), int the profile
+/// picked in it. Nothing answers it. The client reads the profile back out of
+/// `act_orderb_<kind>`, which only the server can hand it at the next login —
+/// without this every login would come back on the first profile, with the
+/// tackle of the other one left in bags nobody looks at.
+pub async fn rod_profile(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
+    let mut r = message.reader();
+    let (group, profile) = (r.int32()?, r.int32()?);
+    let player = active(&mut session.player)?;
+    let conn = &session.conn;
+    let kind = group.rem_euclid(100);
+    if !(0..ROD_KINDS).contains(&kind) || !(0..MOST_PROFILES).contains(&profile) {
+        conn.log(&format!("   rod profile {group}/{profile}: no such profile"));
+        return Ok(Outcome::Unanswered);
+    }
+    player.data.quest_values.insert(profile_key(kind), profile);
+    conn.save(player).await?;
+    conn.log(&format!("   rod kind {kind} is on profile {}", profile + 1));
+    Ok(Outcome::Unanswered)
+}
+
 /// Client case 198: long the piece, long the kit, sent after the client's own
 /// three seconds of repairing. Nothing answers it but the two items — the piece
 /// at its new durability and the kit one piece smaller or gone.
@@ -1335,6 +1368,33 @@ mod tests {
     /// «Универсальный ремнабор»: mends kinds 1 to 5 of grade 1, puts back 150
     /// points, wants the piece 5 off its top and at least a point alive.
     const KIT: &str = "<wpn_add><base><tid>1231</tid><rem>1,2,3,4,5</rem><basePar>150/5/1</basePar><defDur>1</defDur><category>1</category></base></wpn_add>";
+
+    /// Ticket #13: the client keeps the tackle profile a rod is on in a value
+    /// of the character's, so the server has to hold on to it; without that
+    /// every login came back on the first profile.
+    #[tokio::test]
+    async fn the_profile_a_rod_is_on_is_remembered() {
+        let mut game = crate::game::probe::Probe::new().await;
+        game.enter(CharacterData { level: 10, base: 1, ..Default::default() }).await;
+        game.sent();
+
+        let pick = |group: i32, profile: i32| {
+            let mut w = AfcWriter::new();
+            w.int32(group).int32(profile);
+            w.finish()
+        };
+        // The bottom rod goes to its second profile, the spinning one to its third.
+        assert_eq!(game.client(msg::ROD_PROFILE, pick(101, 1)).await, Outcome::Unanswered);
+        assert_eq!(game.client(msg::ROD_PROFILE, pick(102, 2)).await, Outcome::Unanswered);
+        // Nothing has a seventh profile, and there is no fourth kind of rod.
+        assert_eq!(game.client(msg::ROD_PROFILE, pick(101, 6)).await, Outcome::Unanswered);
+        assert_eq!(game.client(msg::ROD_PROFILE, pick(103, 1)).await, Outcome::Unanswered);
+
+        let values = &game.session.player.as_ref().expect("in the game").data.quest_values;
+        assert_eq!(values.get(&profile_key(0)), None, "the float rod was never moved");
+        assert_eq!(values.get(&profile_key(1)), Some(&1));
+        assert_eq!(values.get(&profile_key(2)), Some(&2));
+    }
 
     /// Ticket #10: «Универсальные ремнаборы не ремонтируют прокаченные удочки».
     /// The client asks with case 198 and the server had no case 198 at all, so

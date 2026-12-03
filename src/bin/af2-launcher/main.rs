@@ -4,16 +4,19 @@ mod choice;
 mod client_patch;
 mod items;
 mod local_server;
+mod pictures;
 mod recipes;
 mod skills;
 mod steam;
 
+use std::collections::BTreeMap;
 use std::io::stdin;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use af2_server::files::find_config_dir;
+use af2_server::files::{find_config_dir, read_commented};
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 
 use choice::Target;
 use local_server::LocalServer;
@@ -26,6 +29,16 @@ const USAGE: &str = "af2-launcher [--server local|<адрес>] [--game <пап�
   --status     показать адрес, записанный в клиенте
   --restore    вернуть клиенту исходный адрес
   --extract    только извлечь данные игры в data/ (предметы, рецепты, навыки)";
+
+/// The part of `config/launcher.json` this file reads; the servers are read
+/// where the menu is built.
+#[derive(Default, Deserialize)]
+struct LauncherFile {
+    /// Thing -> the thing whose picture it borrows, for the ones the client
+    /// has none for.
+    #[serde(default)]
+    pictures: BTreeMap<i32, i32>,
+}
 
 #[derive(Default)]
 struct Options {
@@ -101,6 +114,16 @@ fn run(options: Options) -> Result<()> {
     if options.extract {
         return Ok(());
     }
+
+    // Things the game itself has no picture for borrow one from a relative.
+    // A client that cannot be written to is no reason not to play.
+    let launcher: LauncherFile = read_commented(&config_dir.join("launcher.json")).unwrap_or_default();
+    match pictures::lend(&game, &launcher.pictures) {
+        Ok(0) => {}
+        Ok(lent) => println!("Картинок, которых в клиенте нет, одолжено: {lent}."),
+        Err(error) => eprintln!("Картинки подменить не вышло, играть это не мешает: {error:#}"),
+    }
+
     let target = choice::choose(&config_dir, &data_dir, options.server)?;
     point_client_at(&game, target.host())?;
 
