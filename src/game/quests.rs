@@ -378,6 +378,27 @@ pub(super) async fn give(conn: &Conn, player: &mut Player, reward: &QuestReward)
 async fn settle(conn: &Conn, player: &mut Player) -> Result<()> {
     let world = conn.world.clone();
     let settings = &world.settings.quests;
+
+    // A step rewarded before its reward carried a flag left that flag unset,
+    // and the step never comes again: the character has it behind them with
+    // nothing to show for it (the tackle profile Кардан opens, ticket #13).
+    // A flag is only ever set to 1, so setting one again gives nothing twice.
+    let mut set = Vec::new();
+    for chain in &settings.chains {
+        for step in chain.steps.iter().take(step_of(&player.data, chain)) {
+            for flag in &step.reward.flags {
+                if value(&player.data, flag) == 0 {
+                    player.data.quest_values.insert(flag.clone(), 1);
+                    set.push(flag.clone());
+                }
+            }
+        }
+    }
+    if !set.is_empty() {
+        conn.save(player).await?;
+        conn.log(&format!("   quest flags of steps already rewarded were missing, set now: {}", set.join(" ")));
+    }
+
     loop {
         let mut moved = false;
         for (index, chain) in settings.chains.iter().enumerate() {
@@ -543,6 +564,9 @@ fn icon_values(settings: &QuestSettings, character: &CharacterData) -> BTreeMap<
         .icons
         .iter()
         .map(|(key, rule)| {
+            if rule.stored {
+                return (key.clone(), i64::from(value(character, key)));
+            }
             let lit = settings.chains.iter().find(|chain| chain.name == rule.chain).is_some_and(|chain| has_news(settings, character, chain));
             (key.clone(), if lit { rule.show } else { rule.show + 1 })
         })
@@ -1047,6 +1071,42 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Ticket #13: `act_prof_100` is not a lamp, it is how many tackle profiles
+    /// are open beyond the first, and the server sent it as a lamp — 1 from the
+    /// first login, whatever Кардан's quest said, and back to 0 whenever he had
+    /// something to say. Now it is the character's own value: 0 until his quest
+    /// pays, 1 after, and the «!» over him follows from the same number.
+    #[test]
+    fn the_tackle_profile_opens_with_kardans_quest_and_not_before() {
+        let text = std::fs::read_to_string("config/quests.json").expect("config/quests.json");
+        let settings: QuestSettings = json_comments_parse(&text);
+        let kardan = settings.chains.iter().find(|chain| chain.name == "kardan").expect("Кардан");
+        let last = kardan.steps.last().expect("a step");
+        assert!(last.reward.flags.contains(&"act_prof_100".to_string()), "his last step opens the profile");
+
+        let mut character = CharacterData::default();
+        assert_eq!(icon_values(&settings, &character)["act_prof_100"], 0, "one profile until the quest");
+        character.quest_values.insert("act_prof_100".into(), 1);
+        assert_eq!(icon_values(&settings, &character)["act_prof_100"], 1, "two once it is paid");
+    }
+
+    /// Whoever finished the quest before the flag existed has the step behind
+    /// them and no profile; it comes at the first check of the chains.
+    #[tokio::test]
+    async fn a_step_rewarded_before_its_flag_existed_sets_it_at_login() {
+        let text = std::fs::read_to_string("config/quests.json").expect("config/quests.json");
+        let mut game = Probe::tuned(Vec::new(), FishTable::for_tests(Vec::new(), 0), move |settings| {
+            settings.quests = json_comments_parse(&text);
+        })
+        .await;
+        let mut done = CharacterData { level: 30, ..Default::default() };
+        done.quest_values.insert("quest_kardan".into(), 2);
+        game.enter(done).await;
+
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(value(&player.data, "act_prof_100"), 1, "the profile Кардан paid for");
     }
 
     #[test]

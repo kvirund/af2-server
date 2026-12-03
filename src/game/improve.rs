@@ -387,6 +387,7 @@ mod tests {
             money_growth: 1.3,
             money_factor: 1.0,
             growth_per_level: 4.0,
+            missing_fields: Default::default(),
         }
     }
 

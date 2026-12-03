@@ -128,7 +128,7 @@ pub struct TraitSettings {
     pub luck: bool,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ImproveSettings {
     /// The «+N» a piece stops at; the client greys the menu item out at 15.
@@ -156,6 +156,29 @@ pub struct ImproveSettings {
     /// percent itself: see `game::improve`.
     #[serde(default)]
     pub growth_per_level: f64,
+    /// Pieces whose description in the client was left half-written: the game
+    /// calls them improvable in their own text, but the fields that say so are
+    /// not there. Item number to the fields to write in, in the client's own
+    /// spelling, as they would stand in front of `<basePar>`.
+    #[serde(default)]
+    pub missing_fields: BTreeMap<i32, String>,
+}
+
+impl ImproveSettings {
+    /// Writes those fields into a description that has none of its own, so
+    /// that the rest of the server — and the client, which gets the very same
+    /// text — sees one whole piece.
+    fn fix_item(&self, item: &mut CatalogItem) {
+        let Some(fields) = self.missing_fields.get(&item.id) else {
+            return;
+        };
+        if item.xml.contains("<isImproved>") {
+            return;
+        }
+        if let Some(at) = item.xml.find("<basePar>") {
+            item.xml.insert_str(at, fields);
+        }
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -599,7 +622,15 @@ pub struct IconRule {
     /// Empty: an NPC with nothing to give here, never lit.
     #[serde(default)]
     pub chain: String,
+    #[serde(default)]
     pub show: i64,
+    /// Send the character's own quest value under this key instead of the
+    /// «!» rule. The client reads some of these for more than the icon:
+    /// `act_prof_100` is how many tackle profiles are open beyond the first,
+    /// and the NPC's «!» follows from it (lit while it is 0, which is exactly
+    /// «профиль ещё не открыт»).
+    #[serde(default)]
+    pub stored: bool,
 }
 
 /// Titles (the card's titles tab, client `Titul.xml`): which are earned how,
@@ -1540,6 +1571,7 @@ pub fn load(config_dir: &Path, root: &Path) -> Result<GameData> {
     for item in &mut items {
         settings.shop.adjust(item);
         settings.skills.fix_course(item);
+        settings.improve.fix_item(item);
     }
 
     let catalog = Catalog::new(items);
@@ -1649,6 +1681,47 @@ mod tests {
         let mut other = course(1274);
         skills.fix_course(&mut other);
         assert_eq!(other.xml, course(1274).xml);
+    }
+
+    /// Ticket #14: «Дон-MD» and «Долайн-MD» are the last of their series and
+    /// the game's own text calls the reel improvable, but their descriptions
+    /// in this build of the client carry none of the three fields that say so.
+    /// The settings write them in, where the description has none of its own.
+    #[test]
+    fn a_half_written_description_is_finished_from_the_settings() {
+        let fields = "<isImproved>1</isImproved><impCost>money=1;wpn=1179|1|0</impCost><impProc>1.15|1|1.2</impProc>";
+        let improve = ImproveSettings { missing_fields: [(1544, fields.to_string())].into(), ..Default::default() };
+        let reel = |id, xml: &str| CatalogItem { id, kind: 4, durability: 400.0, xml: xml.into(), ..Default::default() };
+
+        let mut md = reel(1544, "<wpn_add><base><tid>1544</tid><wtype>4</wtype><basePar>50/40/40</basePar></base></wpn_add>");
+        improve.fix_item(&mut md);
+        assert_eq!(
+            md.xml,
+            format!("<wpn_add><base><tid>1544</tid><wtype>4</wtype>{fields}<basePar>50/40/40</basePar></base></wpn_add>")
+        );
+
+        // A description that says it itself is left alone, and so is a piece
+        // the settings say nothing about.
+        let whole = "<wpn_add><base><isImproved>1</isImproved><impProc>1|0|0</impProc><basePar>1/1/1</basePar></base></wpn_add>";
+        let mut said = reel(1544, whole);
+        improve.fix_item(&mut said);
+        assert_eq!(said.xml, whole);
+        let mut plain = reel(1500, "<wpn_add><base><basePar>50/40/40</basePar></base></wpn_add>");
+        improve.fix_item(&mut plain);
+        assert_eq!(plain.xml, "<wpn_add><base><basePar>50/40/40</basePar></base></wpn_add>");
+    }
+
+    /// And the settings the release ships do say so for both of them.
+    #[test]
+    fn the_shipped_settings_finish_the_md_reel_and_line() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config/settings.json");
+        let settings: Settings = read_commented(std::path::Path::new(path)).expect("config/settings.json");
+        for item in [1544, 1539] {
+            let fields = settings.improve.missing_fields.get(&item).unwrap_or_else(|| panic!("fields for {item}"));
+            assert!(fields.contains("<isImproved>1</isImproved>"), "{item}");
+            assert!(fields.contains("<impCost>"), "{item}");
+            assert!(fields.contains("<impProc>"), "{item}");
+        }
     }
 
     #[test]
