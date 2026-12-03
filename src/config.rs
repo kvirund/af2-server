@@ -288,11 +288,20 @@ pub struct VitalsSettings {
     /// Work points every kilogram of a landed fish gives.
     pub work_points_per_kg: f32,
     pub max_work_points: f32,
-    /// Base to its radiation by day and at night.
+    /// Base to the bottom and the top of its radiation.
     pub radiation: BTreeMap<i32, [f32; 2]>,
-    /// Base to its aggressive environment by day and at night.
+    /// Base to the bottom and the top of its aggressive environment.
     #[serde(default)]
     pub aggression: BTreeMap<i32, [f32; 2]>,
+    /// Where a fishing point stands inside its base's range by day: 0 at the
+    /// bottom, 1 at the top. A point not named here stands at `point_share`.
+    #[serde(default)]
+    pub points: BTreeMap<i32, f32>,
+    #[serde(default)]
+    pub point_share: f32,
+    /// What the night adds to a point's share, never past the top.
+    #[serde(default)]
+    pub night_share: f32,
     /// Food and water go this many percent faster for each point of radiation
     /// and aggressive environment that gets through the suit.
     #[serde(default)]

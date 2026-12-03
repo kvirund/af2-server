@@ -115,15 +115,24 @@ fn keep_in_range(maxima: &[f32; COUNT], vitals: &mut Vitals) {
     }
 }
 
-/// Radiation and aggressive environment where the character stands: the top
-/// of the base's range at night, the bottom by day, nothing inside a base.
+/// How far up its base's range a fishing point stands: its own share by day,
+/// with the night's on top after dark, and never past the top.
+fn share_at(settings: &VitalsSettings, location: i32, night: bool) -> f32 {
+    let own = settings.points.get(&location).copied().unwrap_or(settings.point_share);
+    (own + if night { settings.night_share } else { 0.0 }).clamp(0.0, 1.0)
+}
+
+/// Radiation and aggressive environment where the character stands: its point's
+/// place in the base's range, nothing inside a base. The guide gives one range
+/// per base («от 5 до 35»), and the points of a base spread over it — they read
+/// the same on every point until 0.12.9 (ticket #11).
 fn background(conn: &Conn, location: i32) -> [f32; 2] {
     let settings = &conn.world.settings;
     let Some(base) = travel::base_of(&settings.bases, location) else {
         return [0.0; 2];
     };
-    let night = fishing::is_night(&settings.fishing);
-    let at = |table: &BTreeMap<i32, [f32; 2]>| table.get(&base).map_or(0.0, |[low, high]| if night { *high } else { *low });
+    let share = share_at(&settings.vitals, location, fishing::is_night(&settings.fishing));
+    let at = |table: &BTreeMap<i32, [f32; 2]>| table.get(&base).map_or(0.0, |[low, high]| low + (high - low) * share);
     [at(&settings.vitals.radiation), at(&settings.vitals.aggression)]
 }
 
@@ -427,6 +436,9 @@ mod tests {
             max_work_points: 3000.0,
             radiation: Default::default(),
             aggression: Default::default(),
+            points: Default::default(),
+            point_share: 0.25,
+            night_share: 0.5,
             environment_hunger_percent: 1.0,
             after_use_percent: 50,
             after_use_minutes: 20,
@@ -508,6 +520,42 @@ mod tests {
     #[test]
     fn the_client_gets_radiation_before_stamina() {
         assert_eq!(for_client([1, 2, 3, 4, 5]), [1, 3, 2, 4, 5]);
+    }
+
+    /// Ticket #11: every point of a base read the same, and the panel only
+    /// ever showed two numbers for the whole base. A point stands where its
+    /// own share puts it in the base's range, and the night lifts it.
+    #[test]
+    fn each_point_stands_at_its_own_place_in_the_bases_range() {
+        let mut settings = settings();
+        settings.points = [(61, 0.0), (64, 0.5), (65, 1.0)].into();
+
+        let at = |location, night| share_at(&settings, location, night);
+        assert_eq!(at(61, false), 0.0, "the quiet one sits at the bottom");
+        assert_eq!(at(64, false), 0.5);
+        assert_eq!(at(65, false), 1.0);
+        assert_eq!(at(66, false), 0.25, "a point the map does not name takes the usual share");
+        assert_eq!(at(61, true), 0.5, "the night lifts every one of them");
+        assert_eq!(at(65, true), 1.0, "and none of them past the top");
+    }
+
+    /// And the ranges the release ships turn those shares into numbers that
+    /// differ from point to point.
+    #[test]
+    fn the_shipped_ranges_read_differently_on_two_points_of_one_base() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/config/settings.json");
+        let settings: crate::config::Settings = af2_server::files::read_commented(std::path::Path::new(path)).expect("settings");
+        let vitals = &settings.vitals;
+        // Карасиный пруд: «на среднем и верхнем прудах повышенная по сравнению
+        // с остальными локациями» (гайд 1102257736).
+        let [low, high] = vitals.radiation[&6];
+        let on = |location| low + (high - low) * share_at(vitals, location, false);
+        assert!(on(64) > on(61), "the middle pond is the dirtier of the two");
+        assert!(on(65) > on(64), "and the upper one dirtier still");
+        assert!(on(61) >= low && on(65) <= high, "both stay inside the base's range");
+        // Дельта: «Нефтебаза: зона отдыха с 0 радиацией».
+        let [low, high] = vitals.radiation[&8];
+        assert_eq!(low + (high - low) * share_at(vitals, 81, false), low);
     }
 
     #[test]
