@@ -60,6 +60,9 @@ pub const FACTION_OPENED: i32 = 305;
 pub const REPUTATION_LEVEL: i32 = 306;
 pub const REPUTATION_GAINED: i32 = 307;
 pub const CHARACTER_CARD: i32 = 32;
+/// C→S int the attribute (1 strength, 2 accuracy, 3 luck, 4 education): the
+/// «+» on the card. The client asks for the card again right after.
+pub const ATTRIBUTE_POINT: i32 = 222;
 pub const RECORDS: i32 = 40;
 /// The rating board on the bases, both ways.
 pub const RATING: i32 = 1440;

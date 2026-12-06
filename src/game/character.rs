@@ -317,10 +317,13 @@ async fn send_details(conn: &Conn, player: &Player, message_id: i32) -> Result<(
     }
 
     let bonuses = perks::levels(settings, &conn.world.catalog, character);
-    for value in perks::attributes(&bonuses) {
+    for value in perks::attributes(&bonuses, character) {
         w.int32(value);
     }
-    w.int32(0).int32(0).int32(0);
+    // An int the client reads and never uses, the points left to put into the
+    // attributes (the number by the «+» buttons on the card), and another the
+    // client never uses.
+    w.int32(0).int32(perks::free_points(&settings.attributes, character)).int32(0);
     w.single(0.0).single(0.0).single(0.0);
     let bags = &settings.bags;
     w.int32(bags.pages);

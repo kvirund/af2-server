@@ -256,12 +256,21 @@ impl BagSettings {
     }
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AttributeSettings {
     pub education_experience_percent: f64,
     pub education_level_cost_percent: f64,
     pub luck_trophy_percent: f64,
+    /// Points a level gives to put into the four attributes.
+    #[serde(default)]
+    pub points_per_level: i32,
+    /// How far an attribute goes before a point into it costs one more:
+    /// «после увеличения параметра до 50, на прокачку он будет требовать уже
+    /// не 1 очко, а 2, после 100, уже три» (guide 1102257736). The client
+    /// counts the same way and greys the «+» out when the points are short.
+    #[serde(default)]
+    pub points_per_step: i32,
 }
 
 #[derive(Debug, Deserialize)]

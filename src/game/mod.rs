@@ -317,6 +317,7 @@ pub async fn handle(session: &mut Session, message: &AfcMessage) -> Result<Outco
         msg::DIALOG_ANSWER if quests::is_open(session) => quests::answer(session, message).await,
         msg::DIALOG_ANSWER => doctor::answer(session, message).await,
         msg::REPUTATION => reputation::tab(session).await,
+        msg::ATTRIBUTE_POINT => perks::spend_point(session, message).await,
         msg::CHARACTER_CARD => panels::card(session, message).await,
         msg::STATISTICS => cards::statistics(session).await,
         msg::RECORDS if matches!(message.reader().int32(), Ok(0)) => cards::records(session).await,

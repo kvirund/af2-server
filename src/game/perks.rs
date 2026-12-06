@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use anyhow::Result;
 
 use super::{Conn, Outcome, Player, Session, active, skills};
-use crate::afc::AfcWriter;
+use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{AttributeSettings, BagSettings, Catalog, Settings};
 use crate::messages as msg;
 use crate::storage::CharacterData;
@@ -72,12 +72,54 @@ pub fn levels(settings: &Settings, catalog: &Catalog, character: &CharacterData)
     levels
 }
 
-/// Four base attributes, then the same four with the bonuses.
-pub fn attributes(bonuses: &BTreeMap<i32, i32>) -> [i32; 8] {
+/// The attributes as the card numbers its «+» buttons: 1 strength,
+/// 2 accuracy, 3 luck, 4 education.
+pub const ATTRIBUTE_COUNT: i32 = 4;
+
+/// Where the points a character has put into an attribute are kept. They live
+/// among the named numbers for the same reason the original's own scripts do:
+/// a number per character, saved with them, and no column of its own.
+fn point_key(attribute: i32) -> String {
+    format!("param_{attribute}")
+}
+
+/// The points put into one attribute, 1 to 4.
+pub fn points_in(character: &CharacterData, attribute: i32) -> i32 {
+    character.quest_values.get(&point_key(attribute)).copied().unwrap_or(0).max(0)
+}
+
+/// What one more point into an attribute costs, by where it stands now. The
+/// client works it out the same way to decide whether to grey the «+» out.
+pub fn step_cost(settings: &AttributeSettings, stands_at: i32) -> i32 {
+    if settings.points_per_step <= 0 {
+        return 1;
+    }
+    1 + stands_at.max(0) / settings.points_per_step
+}
+
+/// What the points already in an attribute cost altogether.
+fn spent_on(settings: &AttributeSettings, points: i32) -> i32 {
+    (0..points.max(0)).map(|step| step_cost(settings, BASE_ATTRIBUTE + step)).sum()
+}
+
+/// Points the character has left to put anywhere: what the levels gave, less
+/// what the four attributes already took. Levels give on reaching them, so the
+/// first one gives nothing.
+pub fn free_points(settings: &AttributeSettings, character: &CharacterData) -> i32 {
+    let earned = settings.points_per_level * (character.level - 1).max(0);
+    let spent: i32 = (1..=ATTRIBUTE_COUNT).map(|attribute| spent_on(settings, points_in(character, attribute))).sum();
+    (earned - spent).max(0)
+}
+
+/// Four base attributes, then the same four with the bonuses. The base is what
+/// the character put there themselves; the bonuses come from skills and gear.
+pub fn attributes(bonuses: &BTreeMap<i32, i32>, character: &CharacterData) -> [i32; 8] {
     let bonus = |perk: &i32| bonuses.get(perk).copied().unwrap_or(0);
     let mut values = [BASE_ATTRIBUTE; 8];
-    for (total, perk) in values[4..].iter_mut().zip(&ATTRIBUTE_PERKS) {
-        *total += bonus(perk) + bonus(&ALL_ATTRIBUTES);
+    for (index, perk) in ATTRIBUTE_PERKS.iter().enumerate() {
+        let own = BASE_ATTRIBUTE + points_in(character, index as i32 + 1);
+        values[index] = own;
+        values[index + 4] = own + bonus(perk) + bonus(&ALL_ATTRIBUTES);
     }
     values
 }
@@ -88,6 +130,45 @@ pub struct Effects {
     pub experience: f64,
     pub level_cost: f64,
     pub trophy: f64,
+}
+
+/// Client case 222: int the attribute (1 strength, 2 accuracy, 3 luck,
+/// 4 education). One of the character's free points goes into it, and the
+/// client asks for the card again right after, so the new numbers come with
+/// that answer. The cost rises with the attribute, as the guide and the
+/// client's own «+» both say.
+pub async fn spend_point(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
+    let attribute = message.reader().int32()?;
+    let player = active(&mut session.player)?;
+    let conn = &session.conn;
+    let world = conn.world.clone();
+    let settings = &world.settings;
+    if !(1..=ATTRIBUTE_COUNT).contains(&attribute) {
+        conn.log(&format!("   point into attribute {attribute}: no such attribute"));
+        return Ok(Outcome::Unanswered);
+    }
+    let points = points_in(&player.data, attribute);
+    let cost = step_cost(&settings.attributes, BASE_ATTRIBUTE + points);
+    let free = free_points(&settings.attributes, &player.data);
+    if free < cost {
+        conn.log(&format!("   point into attribute {attribute}: costs {cost}, {free} left"));
+        return Ok(Outcome::Unanswered);
+    }
+    player.data.quest_values.insert(point_key(attribute), points + 1);
+    conn.save(player).await?;
+    conn.log(&format!("   attribute {attribute} is now {}, {} point(s) left", BASE_ATTRIBUTE + points + 1, free - cost));
+    super::character::send_update(conn, player).await?;
+    Ok(Outcome::Answered)
+}
+
+/// Takes every point back out of the attributes, for the course that resets
+/// them. They go back into the pool, not to waste.
+pub fn reset_points(character: &mut CharacterData) -> i32 {
+    let mut taken = 0;
+    for attribute in 1..=ATTRIBUTE_COUNT {
+        taken += character.quest_values.remove(&point_key(attribute)).unwrap_or(0).max(0);
+    }
+    taken
 }
 
 fn effects_of(settings: &AttributeSettings, attributes: &[i32; 8]) -> Effects {
@@ -105,7 +186,7 @@ pub fn effects(conn: &Conn, player: &Player) -> Effects {
 }
 
 pub fn effects_for(settings: &Settings, catalog: &Catalog, character: &CharacterData) -> Effects {
-    effects_of(&settings.attributes, &attributes(&levels(settings, catalog, character)))
+    effects_of(&settings.attributes, &attributes(&levels(settings, catalog, character), character))
 }
 
 /// A skill's level with everything that adds to it.
@@ -257,6 +338,7 @@ mod tests {
             education_experience_percent: 2.0,
             education_level_cost_percent: 1.0,
             luck_trophy_percent: 10.0,
+            ..Default::default()
         };
         let effects = effects_of(&settings, &[1, 1, 1, 1, 1, 1, 5, 10]);
         assert!((effects.experience - 1.2).abs() < 1e-9);
@@ -274,13 +356,82 @@ mod tests {
     #[test]
     fn attributes_show_the_base_and_the_total() {
         let bonuses = [(540, 5), (530, 2)].into();
-        assert_eq!(attributes(&bonuses), [1, 1, 1, 1, 1, 1, 6, 3]);
+        assert_eq!(attributes(&bonuses, &CharacterData::default()), [1, 1, 1, 1, 1, 1, 6, 3]);
     }
 
     #[test]
     fn a_bonus_to_all_raises_every_attribute() {
         let bonuses = [(500, 2), (510, 1)].into();
-        assert_eq!(attributes(&bonuses), [1, 1, 1, 1, 4, 3, 3, 3]);
+        assert_eq!(attributes(&bonuses, &CharacterData::default()), [1, 1, 1, 1, 4, 3, 3, 3]);
+    }
+
+    fn points() -> AttributeSettings {
+        AttributeSettings { points_per_level: 2, points_per_step: 50, ..Default::default() }
+    }
+
+    /// Ticket #16: «за уровень давали по 2 очка навыка, и их можно было
+    /// распределять на Силу, Точность, Удачу и Образование». The server gave
+    /// none and the «+» on the card did nothing.
+    #[test]
+    fn a_level_gives_points_and_an_attribute_takes_them() {
+        let mut character = CharacterData { level: 15, ..Default::default() };
+        let settings = points();
+        // Fourteen levels gained, two points each.
+        assert_eq!(free_points(&settings, &character), 28);
+
+        character.quest_values.insert("param_3".into(), 10);
+        assert_eq!(points_in(&character, 3), 10, "ten of them went into luck");
+        assert_eq!(free_points(&settings, &character), 18);
+        // Luck shows the ten with the base, and the bonuses sit on top of that.
+        let bonuses = [(540, 5)].into();
+        assert_eq!(attributes(&bonuses, &character), [1, 1, 11, 1, 1, 1, 16, 1]);
+
+        assert_eq!(reset_points(&mut character), 10);
+        assert_eq!(free_points(&settings, &character), 28, "every point comes back");
+    }
+
+    /// The «+» on the card goes through the game, point by point, and stops
+    /// when the points run out.
+    #[tokio::test]
+    async fn the_card_puts_a_point_where_the_client_asks() {
+        let mut game = crate::game::probe::Probe::new().await;
+        game.enter(CharacterData { level: 2, ..Default::default() }).await;
+        game.sent();
+
+        let ask = |attribute: i32| {
+            let mut w = AfcWriter::new();
+            w.int32(attribute);
+            w.finish()
+        };
+        // Level 2 is one level gained: two points, and the shipped settings
+        // charge one for an attribute standing this low.
+        assert_eq!(game.client(msg::ATTRIBUTE_POINT, ask(3)).await, Outcome::Answered);
+        assert_eq!(game.client(msg::ATTRIBUTE_POINT, ask(1)).await, Outcome::Answered);
+        assert_eq!(game.client(msg::ATTRIBUTE_POINT, ask(1)).await, Outcome::Unanswered, "nothing left to spend");
+        assert_eq!(game.client(msg::ATTRIBUTE_POINT, ask(5)).await, Outcome::Unanswered, "no fifth attribute");
+
+        let settings = &game.session.conn.world.settings;
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(points_in(&player.data, 1), 1, "one in strength");
+        assert_eq!(points_in(&player.data, 3), 1, "one in luck");
+        assert_eq!(free_points(&settings.attributes, &player.data), 0);
+        let bonuses = BTreeMap::new();
+        assert_eq!(attributes(&bonuses, &player.data), [2, 1, 2, 1, 2, 1, 2, 1]);
+    }
+
+    /// «После увеличения параметра до 50, на прокачку он будет требовать уже
+    /// не 1 очко, а 2, после 100, уже три очка» (guide 1102257736).
+    #[test]
+    fn a_point_costs_more_the_higher_the_attribute_stands() {
+        let settings = points();
+        assert_eq!(step_cost(&settings, 1), 1);
+        assert_eq!(step_cost(&settings, 49), 1);
+        assert_eq!(step_cost(&settings, 50), 2);
+        assert_eq!(step_cost(&settings, 99), 2);
+        assert_eq!(step_cost(&settings, 100), 3);
+        // The first 49 points cost one each, the fiftieth costs two.
+        assert_eq!(spent_on(&settings, 49), 49);
+        assert_eq!(spent_on(&settings, 50), 51);
     }
 
     #[test]

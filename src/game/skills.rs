@@ -198,6 +198,21 @@ pub async fn study_course(session: &mut Session, message: &AfcMessage) -> Result
     if let Some(outcome) = packages::open(conn, player, id, template).await? {
         return Ok(outcome);
     }
+    // «Курс сброса параметров» names no skill: it takes the points back out of
+    // the four attributes instead, to be put somewhere else. The terminal gives
+    // one away at level 25, and the game sells more («всегда вы можете купить
+    // курс „Сброс параметров“ ... и спокойно всё перераспределить по новой»,
+    // guide 1102257736).
+    if template == settings.spas.reset_course {
+        let taken = perks::reset_points(&mut player.data);
+        inventory::use_piece(conn, player, id).await?;
+        conn.save(player).await?;
+        super::character::send_update(conn, player).await?;
+        conn.log(&format!("   reset course: {taken} point(s) back out of the attributes"));
+        let left = perks::free_points(&settings.attributes, &player.data);
+        chat::system(conn, &format!("Параметры сброшены: свободных очков теперь {left}.")).await?;
+        return Ok(Outcome::Answered);
+    }
     let Some(item) = world.catalog.get(template).filter(|item| item.kind == COURSE_KIND) else {
         conn.log(&format!("   course: item {template} is not a course"));
         return Ok(Outcome::Unanswered);
