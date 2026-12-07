@@ -135,10 +135,15 @@ pub fn put_in_free_cell(settings: &BagSettings, character: &mut CharacterData, m
     Ok(item)
 }
 
-/// Older saves kept loose items in bag 0, which the client never draws, and
-/// some kinds on the other page («Разное») before they had a page of their own.
-/// An item whose page is full waits where it is until the page has room.
-pub fn move_old_backpack(
+/// Puts every piece on the page the bags' table gives its kind. Older saves
+/// kept loose items in bag 0, which the client never draws; and a page added
+/// or a kind moved to another one (ticket #18, where lures, leaders, hooks and
+/// groundbait all sat among the baits) leaves what is already carried where it
+/// was, so the character would have to drag it all across by hand. Only the
+/// pages are tidied: what is worn, assembled, in the storage or in the keepnet
+/// is where its owner put it. An item whose page is full waits where it is
+/// until the page has room.
+pub fn refile_misplaced(
     settings: &BagSettings,
     character: &mut CharacterData,
     kind_of: impl Fn(i32) -> i32,
@@ -147,7 +152,7 @@ pub fn move_old_backpack(
     for index in 0..character.items.len() {
         let (id, template, bag) = (character.items[index].id, character.items[index].template, character.items[index].bag);
         let kind = kind_of(template);
-        let misplaced = bag == settings.other_page && settings.page_for(kind) != settings.other_page;
+        let misplaced = (1..=settings.pages).contains(&bag) && settings.page_for(kind) != bag;
         if bag != OLD_BACKPACK_BAG && !misplaced {
             continue;
         }
@@ -1252,7 +1257,7 @@ mod tests {
             items: vec![stack(1, 0, 0, 1, 500), stack(2, 0, 1, 1, 600), stack(3, 100, 1, 1, 500)],
             ..Default::default()
         };
-        let moved = move_old_backpack(&bags(), &mut character, |template| if template == 500 { 10 } else { 77 });
+        let moved = refile_misplaced(&bags(), &mut character, |template| if template == 500 { 10 } else { 77 });
         assert_eq!(moved, 2);
         assert_eq!((character.items[0].bag, character.items[0].cell), (1, 0));
         assert_eq!((character.items[1].bag, character.items[1].cell), (2, 0));
@@ -1262,10 +1267,31 @@ mod tests {
     #[test]
     fn items_left_on_the_other_page_move_to_their_own() {
         let mut character = CharacterData { items: vec![stack(1, 2, 0, 1, 500), stack(2, 2, 1, 1, 600)], ..Default::default() };
-        let moved = move_old_backpack(&bags(), &mut character, |template| if template == 500 { 10 } else { 77 });
+        let moved = refile_misplaced(&bags(), &mut character, |template| if template == 500 { 10 } else { 77 });
         assert_eq!(moved, 1);
         assert_eq!((character.items[0].bag, character.items[0].cell), (1, 0));
         assert_eq!((character.items[1].bag, character.items[1].cell), (2, 1));
+    }
+
+    /// Ticket #18: three pages of the original were missing, and the kinds
+    /// that belong on them sat among the baits. A page is only of use if what
+    /// is already carried moves onto it too, wherever on the pages it sits.
+    #[test]
+    fn a_kind_that_changes_page_takes_what_is_carried_with_it() {
+        let mut settings = bags();
+        settings.pages = 3;
+        // Kind 77 gets a page of its own, the third; kind 10 keeps the first.
+        settings.page_kinds.insert(3, vec![77]);
+        let mut character = CharacterData {
+            items: vec![stack(1, 1, 1, 1, 600), stack(2, 1, 0, 1, 500), stack(3, 60, 1, 1, 600)],
+            ..Default::default()
+        };
+        let moved = refile_misplaced(&settings, &mut character, |template| if template == 500 { 10 } else { 77 });
+        assert_eq!(moved, 1);
+        assert_eq!((character.items[0].bag, character.items[0].cell), (3, 0));
+        // The one already on its page and the one being worn stay put.
+        assert_eq!((character.items[1].bag, character.items[1].cell), (1, 0));
+        assert_eq!((character.items[2].bag, character.items[2].cell), (60, 1));
     }
 
     #[test]
@@ -1274,7 +1300,7 @@ mod tests {
             items: vec![stack(1, 1, 0, 1, 99), stack(2, 1, 1, 1, 99), stack(3, 0, 0, 1, 500)],
             ..Default::default()
         };
-        assert_eq!(move_old_backpack(&bags(), &mut character, |_| 10), 0);
+        assert_eq!(refile_misplaced(&bags(), &mut character, |_| 10), 0);
         assert_eq!(character.items[2].bag, OLD_BACKPACK_BAG);
     }
 

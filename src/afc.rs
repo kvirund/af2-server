@@ -101,6 +101,15 @@ impl<'a> AfcReader<'a> {
         self.take(count).map(|_| ())
     }
 
+    /// One byte, as the client's `BinaryWriter` writes a byte or a bool.
+    pub fn byte(&mut self) -> Result<u8> {
+        Ok(u8::from_le_bytes(self.array()?))
+    }
+
+    pub fn boolean(&mut self) -> Result<bool> {
+        Ok(self.byte()? != 0)
+    }
+
     pub fn int32(&mut self) -> Result<i32> {
         Ok(i32::from_le_bytes(self.array()?))
     }

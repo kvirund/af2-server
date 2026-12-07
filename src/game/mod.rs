@@ -162,6 +162,13 @@ pub struct Player {
     pub fed: Vec<groundbait::Ball>,
     /// When the character entered the game, Unix seconds.
     pub entered_at: i64,
+    /// A cast whose energy has not been taken yet: 1110 says the bait is in
+    /// the water, and which rod it went off comes with the first 1120 after.
+    pub casting: bool,
+    /// What 1006 last said the character is doing: running spends stamina,
+    /// sitting on a chair gives it back.
+    pub running: bool,
+    pub sitting: bool,
 }
 
 pub use crate::world::LastCast;
@@ -203,6 +210,9 @@ impl Player {
             casts: BTreeMap::new(),
             fed: Vec::new(),
             entered_at: chrono::Utc::now().timestamp(),
+            casting: false,
+            running: false,
+            sitting: false,
         }
     }
 }
@@ -281,6 +291,8 @@ pub async fn handle(session: &mut Session, message: &AfcMessage) -> Result<Outco
             Ok(Outcome::Answered)
         }
 
+        msg::PLAYER_ACTION => fishing::stance(session, message).await,
+        msg::BAIT_IN_WATER => fishing::cast(session).await,
         msg::BITE => fishing::bite(session, message).await,
         msg::GROUNDBAIT => groundbait::thrown(session, message).await,
         msg::FISH_LANDED => fishing::landed(session, message).await,

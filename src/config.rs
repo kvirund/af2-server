@@ -291,8 +291,11 @@ pub struct VitalsSettings {
     pub rest_stamina_per_minute: f32,
     pub rest_after_seconds: f32,
     pub rest_needs_food: f32,
-    pub stamina_per_fish: f32,
-    pub stamina_per_kg: f32,
+    /// Stamina a second spent while running, and the point at which the
+    /// client stops the run by itself (both invented but for the floor, which
+    /// is the client's own number).
+    pub run_stamina_per_second: f32,
+    pub run_needs_stamina: f32,
     pub radiation_per_minute_per_point: f32,
     /// The share of the current level's experience a death takes.
     pub death_experience_percent: f64,

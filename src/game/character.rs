@@ -232,7 +232,7 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
         session.conn.log("   left the game dead: back to life without a second loss");
     }
     let kind_of = |template| world.catalog.get(template).map_or(0, |item| item.kind);
-    let moved = inventory::move_old_backpack(&world.settings.bags, &mut player.data, kind_of);
+    let moved = inventory::refile_misplaced(&world.settings.bags, &mut player.data, kind_of);
     let info = |template| {
         world.catalog.get(template).map_or(inventory::StackInfo { kind: 0, stacks: false, max_count: 1 }, |item| {
             inventory::StackInfo { kind: item.kind, stacks: item.stacks, max_count: item.max_count }

@@ -44,6 +44,23 @@ pub fn maxima(progression: &ProgressionSettings, level: i32) -> [f32; COUNT] {
     maxima
 }
 
+/// A chair is worn like clothing and sat on where the character stands.
+const CHAIR_KIND: i32 = 36;
+
+/// What the chair the character carries gives back a second while they sit on
+/// it: the second number of its `basePar`, which the client shows as
+/// «Восстановление энергии сидя: {0}/сек». Nothing without a chair — the
+/// client needs one to sit down at all.
+fn chair_rest(world: &World, character: &CharacterData) -> f32 {
+    character
+        .items
+        .iter()
+        .filter(|item| world.settings.bags.worn_bags.contains(&item.bag))
+        .filter(|item| world.catalog.get(item.template).is_some_and(|template| template.kind == CHAIR_KIND))
+        .map(|item| fishing::base_par(&inventory::item_xml(world, item), 1))
+        .fold(0.0, f32::max)
+}
+
 /// Skills that raise scales: Атлетика food, life and stamina, Сталкер radiation
 /// resistance and water, each by its `val` per level.
 const SCALE_SKILLS: [(i32, &[usize]); 2] = [(110, &[FOOD, LIFE, STAMINA]), (140, &[RADIATION, WATER])];
@@ -95,6 +112,10 @@ struct Passing {
     resting: bool,
     /// Life and stamina a second from the regeneration effects of food.
     regeneration: [f32; 2],
+    /// Running, which spends stamina.
+    running: bool,
+    /// Stamina a second from the chair the character is sitting on.
+    sitting: f32,
 }
 
 fn advance(settings: &VitalsSettings, maxima: &[f32; COUNT], vitals: &mut Vitals, passing: &Passing) {
@@ -115,6 +136,13 @@ fn advance(settings: &VitalsSettings, maxima: &[f32; COUNT], vitals: &mut Vitals
     }
     if passing.resting && values[FOOD] >= settings.rest_needs_food {
         values[STAMINA] += settings.rest_stamina_per_minute * minutes;
+    }
+    values[STAMINA] += passing.sitting * seconds;
+    if passing.running {
+        // The client stops the run itself at this much left, so taking the
+        // scale below it would only be the server's own doing.
+        let floor = settings.run_needs_stamina.min(values[STAMINA]);
+        values[STAMINA] = (values[STAMINA] - settings.run_stamina_per_second * seconds).max(floor);
     }
     values[LIFE] += passing.regeneration[0] * seconds;
     values[STAMINA] += passing.regeneration[1] * seconds;
@@ -209,6 +237,8 @@ pub async fn tick(session: &mut Session) -> Result<()> {
         aggression: felt(levels[1], aggression),
         resting: player.last_active.elapsed().as_secs_f32() >= settings.vitals.rest_after_seconds,
         regeneration: effects::regeneration(&player.data),
+        running: player.running,
+        sitting: if player.sitting { chair_rest(&conn.world, &player.data) } else { 0.0 },
     };
     show_environment(conn, player, levels).await?;
     conn.world.publish(crate::world::LiveCharacter {
@@ -440,8 +470,8 @@ mod tests {
             rest_stamina_per_minute: 6.0,
             rest_after_seconds: 30.0,
             rest_needs_food: 30.0,
-            stamina_per_fish: 1.0,
-            stamina_per_kg: 0.5,
+            run_stamina_per_second: 1.0,
+            run_needs_stamina: 5.0,
             radiation_per_minute_per_point: 0.1,
             death_experience_percent: 10.0,
             respawn_percent: 50.0,
@@ -468,8 +498,37 @@ mod tests {
 
     fn after_a_minute(start: [f32; COUNT], radiation: f32, resting: bool) -> Vitals {
         let mut vitals = vitals(start);
-        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation, aggression: 0.0, resting, regeneration: [0.0; 2] });
+        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation, aggression: 0.0, resting, regeneration: [0.0; 2], running: false, sitting: 0.0 });
         vitals
+    }
+
+    fn after_a_minute_of(start: [f32; COUNT], running: bool, sitting: f32) -> Vitals {
+        let mut vitals = vitals(start);
+        let passing = Passing {
+            seconds: 60.0,
+            radiation: 0.0,
+            aggression: 0.0,
+            resting: false,
+            regeneration: [0.0; 2],
+            running,
+            sitting,
+        };
+        advance(&settings(), &LIMITS, &mut vitals, &passing);
+        vitals
+    }
+
+    /// Ticket #17: running spent nothing and a chair gave nothing back.
+    #[test]
+    fn running_spends_stamina_and_a_chair_gives_it_back() {
+        // A second a point: a minute of running takes sixty.
+        assert_eq!(after_a_minute_of([100.0, 100.0, 50.0, 100.0, 100.0], true, 0.0).values[STAMINA], 40.0);
+        // The client stops the run at five left, so the server stops there too.
+        assert_eq!(after_a_minute_of([100.0, 20.0, 50.0, 100.0, 100.0], true, 0.0).values[STAMINA], 5.0);
+        // Below it already, running takes nothing more.
+        assert_eq!(after_a_minute_of([100.0, 2.0, 50.0, 100.0, 100.0], true, 0.0).values[STAMINA], 2.0);
+        // «Простой стул» gives one a second, and no higher than the top.
+        assert_eq!(after_a_minute_of([100.0, 10.0, 50.0, 100.0, 100.0], false, 1.0).values[STAMINA], 70.0);
+        assert_eq!(after_a_minute_of([100.0, 90.0, 50.0, 100.0, 100.0], false, 1.0).values[STAMINA], LIMITS[STAMINA]);
     }
 
     #[test]
@@ -513,7 +572,7 @@ mod tests {
     #[test]
     fn the_environment_makes_one_hungry_and_thirsty() {
         let mut vitals = vitals([100.0; COUNT]);
-        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation: 0.0, aggression: 100.0, resting: false, regeneration: [0.0; 2] });
+        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation: 0.0, aggression: 100.0, resting: false, regeneration: [0.0; 2], running: false, sitting: 0.0 });
         assert_eq!((vitals.values[FOOD], vitals.values[WATER]), (98.0, 98.0));
     }
 

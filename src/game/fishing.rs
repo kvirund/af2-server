@@ -12,7 +12,7 @@ use rand::random;
 
 use std::collections::BTreeMap;
 
-use super::{Bite, LastCast, Outcome, Session, active, board, cards, character, chat, deeds, effects, groundbait, klevprop, quests, rating, tournaments, keepnet, inventory, loot, reputation, travel, vip, vitals, perks};
+use super::{Bite, LastCast, Outcome, Session, active, board, cards, character, chat, deeds, effects, groundbait, improve, klevprop, quests, rating, tournaments, keepnet, inventory, loot, reputation, travel, vip, vitals, perks};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{FishTable, FishingSettings, ProgressionSettings, Settings, Species, TraitSettings};
 use crate::storage::CharacterData;
@@ -211,6 +211,28 @@ fn lerp(from: f64, to: f64, t: f64) -> i32 {
 /// The first number of an item's `basePar`: the test of a rod, reel or line, in kg.
 fn test_kg(xml: &str) -> Option<f64> {
     xml.split_once("<basePar>")?.1.split(['/', '<']).next()?.trim().parse().ok()
+}
+
+pub(super) fn base_par(xml: &str, index: usize) -> f32 {
+    let Some(text) = improve::field(xml, "basePar") else { return 0.0 };
+    text.split('/').nth(index).map_or(0.0, |value| value.trim().replace(',', ".").parse().unwrap_or(0.0))
+}
+
+/// What a cast off this rod costs in stamina, as the client works it out and
+/// writes it in the rod's own description: «Расход энергии на заброс». The
+/// rod's test and its length against its weight, more the higher its class —
+/// `(тест × 0,3 + длина × 0,2) × вес / 2000`, times 1, 2,5 or 3,8 for class
+/// А, Б and В. The client will not let a cast go that costs more stamina than
+/// the character has, so what it shows is what the server takes. The starting
+/// «Ореховое удилище» works out to 0 and takes nothing, a «Рельс-III» to 72.
+pub fn cast_energy(xml: &str) -> f32 {
+    let by_class = match improve::number(xml, "category") as i32 {
+        2 => 2.5,
+        3 => 3.8,
+        _ => 1.0,
+    };
+    let strain = base_par(xml, 0) * 0.3 + base_par(xml, 1) * 0.2;
+    (strain * (improve::number(xml, "weight") as f32 / 2000.0) * by_class).round()
 }
 
 /// The cell of the rod's groundbait: what lies in it counts only once a ball
@@ -451,6 +473,43 @@ fn hooked<'a>(
 ///
 /// Reply case 1120: bool bite. false is followed by float chance; true by the
 /// fields of `Fisherman.klevAction`.
+/// Case 1006, the client telling the others what the character is doing. The
+/// header carries, after the character and the kind: the place, the way they
+/// face, whether they are walking, where they are walking to, whether they are
+/// running, how fast, and whether they are sitting on a chair. The server has
+/// no use for the places, but the last three say what the body is doing, and
+/// that is what the stamina scale runs on. Nothing is sent back: the client
+/// expects no answer.
+pub async fn stance(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
+    const VECTOR: usize = 24;
+    let mut r = message.reader();
+    r.int64()?;
+    r.byte()?;
+    r.skip(VECTOR * 2)?;
+    let walking = r.boolean()?;
+    r.skip(VECTOR)?;
+    let running = r.boolean()?;
+    r.single()?;
+    let sitting = r.boolean()?;
+
+    let player = active(&mut session.player)?;
+    player.running = running;
+    player.sitting = sitting;
+    // Walking is what breaks a rest; waiting for a bite does not.
+    if walking || running {
+        vitals::keep_busy(player);
+    }
+    Ok(Outcome::Unanswered)
+}
+
+/// Case 1110: the bait is in the water. The message itself says nothing but
+/// that, so the cast is marked here and paid for at the first 1120 after it,
+/// which names the rod it went off.
+pub async fn cast(session: &mut Session) -> Result<Outcome> {
+    active(&mut session.player)?.casting = true;
+    Ok(Outcome::Unanswered)
+}
+
 pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
     let mut r = message.reader();
     let rod = r.int32()?;
@@ -467,7 +526,6 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     let conn = &session.conn;
     let world = &conn.world;
     let settings = &world.settings.fishing;
-    vitals::keep_busy(player);
 
     // Every bait hanging on the rig, as the client sent them.
     let mut rig: Vec<(i64, i32)> = Vec::new();
@@ -512,6 +570,15 @@ pub async fn bite(session: &mut Session, message: &AfcMessage) -> Result<Outcome
     );
     // One rod, one bag: the hooks differ in nothing but the bait on them.
     let bag = player.data.items.iter().find(|item| item.id == first).map_or(0, |item| item.bag);
+    // The cast this bait went out on, paid for now that the rod is known.
+    if std::mem::take(&mut player.casting) {
+        let rod = player.data.items.iter().find(|item| item.bag == bag && item.cell == ROD_CELL);
+        let energy = rod.map_or(0.0, |rod| cast_energy(&inventory::item_xml(world, rod)));
+        if energy > 0.0 {
+            vitals::tire(player, energy);
+            conn.log(&format!("   cast off the rod in bag {bag} took {energy} stamina"));
+        }
+    }
     let tackle = tackle_pull(world, &player.data.items, bag);
     let night = is_night(settings);
     let casts: Vec<(i64, Cast)> = rig
@@ -666,9 +733,8 @@ pub async fn landed(session: &mut Session, message: &AfcMessage) -> Result<Outco
         conn.send(msg::PERSONAL_RECORD, w.finish()).await?;
         conn.save(player).await?;
     }
-    let effort = &conn.world.settings.vitals;
-    vitals::tire(player, effort.stamina_per_fish + effort.stamina_per_kg * fish.grams as f32 / 1000.0);
-    vitals::reward_catch(effort, player, fish.grams);
+    // Landing costs no stamina: the cast is what the rod charges for.
+    vitals::reward_catch(&conn.world.settings.vitals, player, fish.grams);
     let catches = player.data.catches.entry(fish.species).or_default();
     catches.count += 1;
     catches.grams += i64::from(fish.grams);
@@ -739,6 +805,112 @@ mod tests {
             "<wpn_add><addoptions><klevprop>{klevprop}</klevprop></addoptions><base><wtype>{kind}</wtype><basePar>100/1/0</basePar></base></wpn_add>"
         );
         CatalogItem { id, kind, xml, ..Default::default() }
+    }
+
+    /// Ticket #17: the client writes what a cast costs in the rod's own
+    /// description and refuses a cast the character cannot pay for, so these
+    /// are its numbers for real rods, worked out the way it works them out.
+    #[test]
+    fn a_cast_costs_what_the_rod_says_it_costs() {
+        let rod = |test: &str, length: &str, weight: &str, class: &str| {
+            format!(
+                "<wpn_add><base><basePar>{test}/{length}/120</basePar><weight>{weight}</weight><category>{class}</category></base></wpn_add>"
+            )
+        };
+        // «Ореховое удилище», the one every character starts with: nothing.
+        assert_eq!(cast_energy(&rod("1", "2.5", "250", "1")), 0.0);
+        // «Бамбук-9», «Наградная III», «Карповая-I», «Рельс-III».
+        assert_eq!(cast_energy(&rod("9", "4", "1520", "1")), 3.0);
+        assert_eq!(cast_energy(&rod("7", "6", "2900", "1")), 5.0);
+        assert_eq!(cast_energy(&rod("20", "4.5", "2900", "2")), 25.0);
+        assert_eq!(cast_energy(&rod("40", "4", "4500", "2")), 72.0);
+        // A piece that is no rod at all costs nothing.
+        assert_eq!(cast_energy("<wpn_add><base><wtype>21</wtype></base></wpn_add>"), 0.0);
+    }
+
+    /// Ticket #17: the cast is what takes the stamina, and it takes it once.
+    #[tokio::test]
+    async fn the_cast_takes_the_stamina_and_landing_takes_none() {
+        // «Карповая-I», which the client writes 25 on, and a bait.
+        let rod = CatalogItem {
+            id: 1338,
+            kind: 1,
+            xml: "<wpn_add><base><basePar>20/4.5/300</basePar><weight>2900</weight><category>2</category></base></wpn_add>"
+                .into(),
+            ..Default::default()
+        };
+        let mut game = Probe::with_catalog(vec![rod, item(1020, 10, "0/0/0")]).await;
+        let piece = |id: i64, cell: i32, template: i32| crate::storage::ItemEntry {
+            id,
+            bag: 100,
+            cell,
+            count: 1,
+            durability: 100.0,
+            template,
+            ..Default::default()
+        };
+        let items = vec![piece(1, ROD_CELL, 1338), piece(2, 4, 1020)];
+        game.enter(CharacterData { level: 10, base: 1, items, ..Default::default() }).await;
+
+        let stamina = |game: &Probe| {
+            game.session.player.as_ref().expect("in the game").data.vitals.as_ref().expect("scales").values[1]
+        };
+        let full = stamina(&game);
+        assert!(full > 25.0);
+
+        // A bite poll on its own, with no cast behind it, costs nothing.
+        let poll = || {
+            let mut w = AfcWriter::new();
+            w.int32(1);
+            for _ in 0..6 {
+                w.double(0.0);
+            }
+            w.single(1.0).single(2.0).int64(2).int64(0).int64(0);
+            w.finish()
+        };
+        game.client(msg::BITE, poll()).await;
+        assert_eq!(stamina(&game), full);
+
+        // The bait goes in the water, and the first poll after it pays.
+        game.client(msg::BAIT_IN_WATER, Vec::new()).await;
+        game.client(msg::BITE, poll()).await;
+        assert_eq!(stamina(&game), full - 25.0);
+        // The polls that follow are the same cast and cost nothing more.
+        game.client(msg::BITE, poll()).await;
+        assert_eq!(stamina(&game), full - 25.0);
+    }
+
+    /// Ticket #17: 1006 is how the server hears that the character is running
+    /// or has sat down on a chair, and the stamina scale runs on both.
+    #[tokio::test]
+    async fn the_client_says_whether_the_character_runs_or_sits() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 10, base: 1, ..Default::default() }).await;
+        let action = |walking: bool, running: bool, sitting: bool| {
+            let mut w = AfcWriter::new();
+            w.int64(1).boolean(true);
+            for _ in 0..6 {
+                w.double(0.0);
+            }
+            w.boolean(walking);
+            for _ in 0..3 {
+                w.double(0.0);
+            }
+            w.boolean(running).single(3.0).boolean(sitting);
+            w.int32(0).int32(103);
+            w.finish()
+        };
+        let doing = |game: &Probe| {
+            let player = game.session.player.as_ref().expect("in the game");
+            (player.running, player.sitting)
+        };
+
+        game.client(msg::PLAYER_ACTION, action(true, true, false)).await;
+        assert_eq!(doing(&game), (true, false));
+        game.client(msg::PLAYER_ACTION, action(false, false, true)).await;
+        assert_eq!(doing(&game), (false, true));
+        game.client(msg::PLAYER_ACTION, action(false, false, false)).await;
+        assert_eq!(doing(&game), (false, false));
     }
 
     /// A bottom rig hangs up to three baits, and the fish takes whichever it

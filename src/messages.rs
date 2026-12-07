@@ -181,6 +181,13 @@ pub const IMPROVE_WINDOW: i32 = 230;
 pub const IMPROVE_RESULT: i32 = 235;
 /// C→S a ball of groundbait is in the water; S→C how much lies there.
 pub const GROUNDBAIT: i32 = 1112;
+/// C→S the bait has gone into the water: the cast is done. Carries only a
+/// zero vector; which rod it was comes with the first 1120 after it.
+pub const BAIT_IN_WATER: i32 = 1110;
+/// C→S what the character is doing, for the other players to be shown: a
+/// header with the position, whether they are walking, running or sitting on
+/// a chair, then the action itself.
+pub const PLAYER_ACTION: i32 = 1006;
 pub const BITE: i32 = 1120;
 pub const FISH_LANDED: i32 = 1130;
 pub const FISH_KEPT: i32 = 1135;
@@ -196,4 +203,5 @@ pub const SHOP_BUY: i32 = 1310;
 pub const CLEAR_OVERLAY: i32 = 1310;
 
 /// Client reports that need no reply, so they raise no overlay either.
-pub const REPORTS_ONLY: [i32; 10] = [HEARTBEAT, 161, 1005, 1006, 1007, 1012, 1110, 1125, 1127, 1440];
+pub const REPORTS_ONLY: [i32; 10] =
+    [HEARTBEAT, 161, 1005, PLAYER_ACTION, 1007, ROD_PROFILE, BAIT_IN_WATER, 1125, 1127, 1440];
