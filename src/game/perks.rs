@@ -130,6 +130,9 @@ pub struct Effects {
     pub experience: f64,
     pub level_cost: f64,
     pub trophy: f64,
+    /// What the share of experience going into the studied skill is multiplied
+    /// by. The share itself is `skills.experiencePercent`.
+    pub skill_experience: f64,
 }
 
 /// Client case 222: int the attribute (1 strength, 2 accuracy, 3 luck,
@@ -178,6 +181,7 @@ fn effects_of(settings: &AttributeSettings, attributes: &[i32; 8]) -> Effects {
         experience: 1.0 + per_point(education, settings.education_experience_percent),
         level_cost: (1.0 - per_point(education, settings.education_level_cost_percent)).max(0.0),
         trophy: 1.0 + per_point(luck, settings.luck_trophy_percent),
+        skill_experience: 1.0 + per_point(education, settings.education_skill_experience_percent),
     }
 }
 
@@ -344,6 +348,17 @@ mod tests {
         assert!((effects.experience - 1.2).abs() < 1e-9);
         assert!((effects.level_cost - 0.9).abs() < 1e-9);
         assert!((effects.trophy - 1.5).abs() < 1e-9);
+    }
+
+    /// «Повышает ... опыт навыков на 2% от первоначальных 10%» (guide
+    /// 1102257736): education multiplies the share, it does not add to it.
+    #[test]
+    fn education_raises_the_share_that_goes_into_the_skill() {
+        let settings = AttributeSettings { education_skill_experience_percent: 2.0, ..Default::default() };
+        let bare = effects_of(&settings, &[1, 1, 1, 1, 1, 1, 1, 0]);
+        assert!((bare.skill_experience - 1.0).abs() < 1e-9);
+        let taught = effects_of(&settings, &[1, 1, 1, 1, 1, 1, 1, 25]);
+        assert!((taught.skill_experience - 1.5).abs() < 1e-9);
     }
 
     #[test]

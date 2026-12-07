@@ -262,6 +262,11 @@ pub struct AttributeSettings {
     pub education_experience_percent: f64,
     pub education_level_cost_percent: f64,
     pub luck_trophy_percent: f64,
+    /// What one point of education adds to the share of experience that goes
+    /// into the studied skill: «опыт навыков на 2% от первоначальных 10%»
+    /// (guide 1102257736), so it multiplies that share rather than adding to it.
+    #[serde(default)]
+    pub education_skill_experience_percent: f64,
     /// Points a level gives to put into the four attributes.
     #[serde(default)]
     pub points_per_level: i32,

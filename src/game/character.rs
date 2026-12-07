@@ -286,6 +286,21 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
     Ok(Outcome::Answered)
 }
 
+/// Where the seconds a character has been played are kept: a number of their
+/// own among the named ones, as the attribute points are.
+const PLAYED_KEY: &str = "played_seconds";
+
+/// Counts time that has passed into the character's played time. The card
+/// shows it in minutes, as «Время онлайн».
+pub fn count_time(character: &mut CharacterData, seconds: f32) {
+    let played = character.quest_values.entry(PLAYED_KEY.to_owned()).or_insert(0);
+    *played = played.saturating_add(seconds.round() as i32);
+}
+
+fn played_minutes(character: &CharacterData) -> i32 {
+    character.quest_values.get(PLAYED_KEY).copied().unwrap_or(0).max(0) / 60
+}
+
 /// Fields of `NEBJANKNJOG.BJJMPDCPDMN`, after the character id.
 async fn send_details(conn: &Conn, player: &Player, message_id: i32) -> Result<()> {
     let settings = &conn.world.settings;
@@ -296,7 +311,8 @@ async fn send_details(conn: &Conn, player: &Player, message_id: i32) -> Result<(
     w.int64(character.id);
     w.string(&character.name);
     w.int32(i32::from(appearance_of(&character.appearance)[0])).int32(character.level).int32(0); // sex, level, unknown
-    w.int64(character.experience).int64(progression.experience_needed(character.level, perks::effects(conn, player).level_cost));
+    let effects = perks::effects(conn, player);
+    w.int64(character.experience).int64(progression.experience_needed(character.level, effects.level_cost));
     w.int64(character.money).int64(character.premium);
     w.string("");
     // Base and location. The client keeps both on the character itself and the
@@ -321,10 +337,15 @@ async fn send_details(conn: &Conn, player: &Player, message_id: i32) -> Result<(
         w.int32(value);
     }
     // An int the client reads and never uses, the points left to put into the
-    // attributes (the number by the «+» buttons on the card), and another the
-    // client never uses.
-    w.int32(0).int32(perks::free_points(&settings.attributes, character)).int32(0);
-    w.single(0.0).single(0.0).single(0.0);
+    // attributes (the number by the «+» buttons on the card), and the minutes
+    // the character has been played, which the card shows as «Время онлайн».
+    w.int32(0).int32(perks::free_points(&settings.attributes, character)).int32(played_minutes(character));
+    // The three lines under the attributes: «Получение опыта», «Шанс вылова
+    // лута (от базового)» and «Опыт навыков», each a share the client puts a
+    // hundred times on the card. They are what the server itself works with,
+    // so what the card says is what the rules do.
+    let skill_share = settings.skills.experience_percent / 100.0 * effects.skill_experience;
+    w.single(effects.experience as f32).single(effects.trophy as f32).single(skill_share as f32);
     let bags = &settings.bags;
     w.int32(bags.pages);
     for bag in 1..=bags.pages {
@@ -344,12 +365,19 @@ pub async fn send_update(conn: &Conn, player: &Player) -> Result<()> {
 /// next, two unread ints, then life, stamina, radiation, food and water gains.
 pub async fn award_experience(conn: &Conn, player: &mut Player, experience: i32, multiplier: f64) -> Result<()> {
     let gained = (f64::from(experience) * multiplier).round() as i64;
-    let cost = perks::effects(conn, player).level_cost;
+    let effects = perks::effects(conn, player);
+    let cost = effects.level_cost;
     let was = player.data.level;
     let reached = add_experience(&conn.world.settings.progression, &mut player.data, gained, cost);
+    // A level reached puts every scale back to full, as the original's did.
+    if !reached.is_empty() {
+        vitals::refill(&conn.world.settings, &conn.world.catalog, &mut player.data);
+    }
     conn.save(player).await?;
     // «Изучение навыков» from food raises the share that goes into the skill.
-    let share = skills::share(&conn.world.settings.skills, gained) * effects::skill_learning(&player.data);
+    let share = skills::share(&conn.world.settings.skills, gained)
+        * effects.skill_experience
+        * effects::skill_learning(&player.data);
     skills::give(conn, player, share).await?;
 
     let progression = &conn.world.settings.progression;
@@ -507,6 +535,104 @@ mod tests {
         assert_eq!(details_place(&probe::last(&sent, msg::CHARACTER_UPDATE)), (4, 44));
     }
 
+    /// Ticket #17: in the original every scale went back to full on a new
+    /// level, and the server left them where they were.
+    #[tokio::test]
+    async fn a_new_level_fills_the_scales() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 5, base: 1, ..Default::default() }).await;
+        let mut player = game.session.player.take().expect("in the game");
+        let conn = &game.session.conn;
+        let settings = &conn.world.settings;
+
+        let limits = vitals::limits(settings, &conn.world.catalog, &player.data);
+        let half = limits.map(|top| top / 2.0);
+        player.data.vitals = Some(crate::storage::Vitals { values: half, work_points: 7.0 });
+
+        // Experience that falls short of the level leaves the scales alone.
+        award_experience(conn, &mut player, 1, 1.0).await.unwrap();
+        assert_eq!(player.data.level, 5);
+        assert_eq!(player.data.vitals.as_ref().expect("scales").values, half);
+
+        let cost = perks::effects(conn, &player).level_cost;
+        let needed = settings.progression.experience_needed(5, cost);
+        award_experience(conn, &mut player, needed as i32, 1.0).await.unwrap();
+        assert_eq!(player.data.level, 6);
+        let after = player.data.vitals.as_ref().expect("scales");
+        // Full again, at the tops the new level gives, work points untouched.
+        assert_eq!(after.values, vitals::limits(settings, &conn.world.catalog, &player.data));
+        assert!(after.values.iter().zip(half).all(|(now, was)| *now > was));
+        assert_eq!(after.work_points, 7.0);
+        game.session.player = Some(player);
+    }
+
+    /// Ticket #16: the three lines under the attributes — «Получение опыта»,
+    /// «Шанс вылова лута» and «Опыт навыков» — all read 0%, because the card
+    /// carried three zeroes where the client wanted the shares.
+    #[tokio::test]
+    async fn the_card_carries_what_the_attributes_are_worth() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 20, base: 1, ..Default::default() }).await;
+        let sent = game.sent();
+        let bare = details_shares(&probe::last(&sent, msg::CHARACTER_DETAILS));
+        // Nothing is zero: a character with no points still gains experience,
+        // catches loot and studies.
+        assert!(bare.iter().all(|share| *share > 0.0), "{bare:?}");
+
+        // Ten points into education, the card over again.
+        let player = game.session.player.as_mut().expect("in the game");
+        player.data.quest_values.insert("param_4".to_owned(), 10);
+        let player = game.session.player.take().expect("in the game");
+        send_update(&game.session.conn, &player).await.unwrap();
+        let world = game.session.conn.world.clone();
+        let attributes = &world.settings.attributes;
+        let sent = game.sent();
+        let taught = details_shares(&probe::last(&sent, msg::CHARACTER_UPDATE));
+
+        // Experience and the skill's share follow education; loot does not.
+        // Education stands at eleven: the one every character starts with and
+        // the ten points.
+        let percent = |value: f64| 11.0 * value / 100.0;
+        let experience = 1.0 + percent(attributes.education_experience_percent);
+        let share = world.settings.skills.experience_percent / 100.0
+            * (1.0 + percent(attributes.education_skill_experience_percent));
+        assert!((taught[0] - experience as f32).abs() < 1e-4, "{bare:?} -> {taught:?}");
+        assert!((taught[2] - share as f32).abs() < 1e-4, "{bare:?} -> {taught:?}");
+        assert!(taught[0] > bare[0] && taught[2] > bare[2], "{bare:?} -> {taught:?}");
+        assert!((taught[1] - bare[1]).abs() < 1e-6, "{bare:?} -> {taught:?}");
+        game.session.player = Some(player);
+    }
+
+    /// The three shares the card ends with, as the client reads them.
+    fn details_shares(payload: &[u8]) -> [f32; 3] {
+        let mut r = AfcReader::new(payload);
+        r.int64().unwrap();
+        r.string().unwrap();
+        for _ in 0..3 {
+            r.int32().unwrap();
+        }
+        for _ in 0..4 {
+            r.int64().unwrap();
+        }
+        r.string().unwrap();
+        // Base, location, titles, a long, an int the client never uses.
+        for _ in 0..3 {
+            r.int32().unwrap();
+        }
+        r.int64().unwrap();
+        r.int32().unwrap();
+        // Five scales, each a value and its top.
+        for _ in 0..5 {
+            r.single().unwrap();
+            r.int32().unwrap();
+        }
+        // Four attributes, the same four with bonuses, then three ints.
+        for _ in 0..11 {
+            r.int32().unwrap();
+        }
+        [r.single().unwrap(), r.single().unwrap(), r.single().unwrap()]
+    }
+
     /// Where `send_details` writes the base, as the client reads it.
     fn details_base(payload: &[u8]) -> i32 {
         details_place(payload).0
@@ -551,6 +677,16 @@ mod tests {
         assert_eq!(appearance.len(), 19);
         assert_eq!(appearance[0], 1);
         assert_eq!(&appearance[17..], &[1, 1]);
+    }
+
+    #[test]
+    fn time_played_counts_up_in_minutes() {
+        let mut character = CharacterData::default();
+        assert_eq!(played_minutes(&character), 0);
+        for _ in 0..30 {
+            count_time(&mut character, 3.0);
+        }
+        assert_eq!(played_minutes(&character), 1);
     }
 
     #[test]

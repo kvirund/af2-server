@@ -499,6 +499,7 @@
     "educationExperiencePercent": 1.33,
     "educationLevelCostPercent": 0.1,
     "luckTrophyPercent": 1.33,
+    "educationSkillExperiencePercent": 2,
     "pointsPerLevel": 2,
     "pointsPerStep": 50
   },

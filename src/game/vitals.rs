@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use std::collections::BTreeMap;
 
-use super::{Conn, Outcome, Player, Session, active, chat, death, effects, fishing, fridge, inventory, mail, perks, scripts, titles, travel};
+use super::{Conn, Outcome, Player, Session, active, character, chat, death, effects, fishing, fridge, inventory, mail, perks, scripts, titles, travel};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{DoctorSettings, ProgressionSettings, Settings, VitalsSettings};
 use crate::messages as msg;
@@ -72,6 +72,15 @@ pub fn limits(settings: &Settings, catalog: &crate::config::Catalog, character: 
 
 pub fn full(progression: &ProgressionSettings, level: i32) -> Vitals {
     Vitals { values: maxima(progression, level), work_points: 0.0 }
+}
+
+/// Puts every scale back to its top, work points aside: what a new level does.
+pub fn refill(settings: &Settings, catalog: &crate::config::Catalog, character: &mut CharacterData) {
+    let limits = limits(settings, catalog, character);
+    match character.vitals.as_mut() {
+        Some(vitals) => vitals.values = limits,
+        None => character.vitals = Some(Vitals { values: limits, work_points: 0.0 }),
+    }
 }
 
 struct Passing {
@@ -186,6 +195,7 @@ pub async fn tick(session: &mut Session) -> Result<()> {
         return Ok(());
     }
     player.last_tick = Instant::now();
+    character::count_time(&mut player.data, seconds);
 
     let levels = background(conn, player.location);
     let [radiation, aggression] = protection(&conn.world, &player.data);
