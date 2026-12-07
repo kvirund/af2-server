@@ -300,15 +300,14 @@
   // при еде ниже 30 усталость не проходит, очки работы +10 в минуту, радиация по базам.
   // Всё остальное придумано: скорости еды, воды и усталости в гайдах не записаны.
   "vitals": {
-    "tickSeconds": 5,
+    "tickSeconds": 1,
     "saveEverySeconds": 30,
     "foodPerMinute": 0.5,
     "waterPerMinute": 0.8,
     "noFoodWaterFactor": 3,
     "noWaterLifePerSecond": 0.2,
     "noResistanceLifePerSecond": 0.1,
-    // Усталость проходит, если столько секунд поплавок не в воде и рыба не вытащена
-    "restAfterSeconds": 30,
+    // Усталость проходит всё время, пока еды хватает: тратят её только бег и забросы
     "restStaminaPerMinute": 30,
     "restNeedsFood": 30,
     "runStaminaPerSecond": 1,

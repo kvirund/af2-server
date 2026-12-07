@@ -146,7 +146,6 @@ pub struct Player {
     /// When the character was last told match tackle needs «Матч».
     pub match_warned: Option<Instant>,
     pub last_save: Instant,
-    pub last_active: Instant,
     /// VIP skill experience earned online and not handed out yet.
     pub vip_skill_points: f64,
     pub last_vip_tick: Instant,
@@ -201,7 +200,6 @@ impl Player {
             environment: None,
             match_warned: None,
             last_save: now,
-            last_active: now,
             vip_skill_points: 0.0,
             last_vip_tick: now,
             last_title_check: now,
@@ -350,7 +348,11 @@ pub async fn handle(session: &mut Session, message: &AfcMessage) -> Result<Outco
         msg::RECIPE_LEARN => crafting::learn(session, message).await,
         msg::CRAFT_MAKE => crafting::make(session, message).await,
         msg::CONSTRUCT => crafting::build(session, message).await,
-        msg::USER_STATE => gathering::show(session).await,
+        msg::USER_STATE => {
+            // The same header as 1006, and the only one that comes regularly.
+            fishing::stance(session, message).await?;
+            gathering::show(session).await
+        }
         msg::HARVEST_START => gathering::start(session, message).await,
         msg::HARVEST_FINISH => gathering::finish(session, message).await,
         msg::REFINE => refining::refine(session, message).await,

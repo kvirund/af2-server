@@ -109,7 +109,6 @@ struct Passing {
     /// Radiation and aggressive environment that get through the suit.
     radiation: f32,
     aggression: f32,
-    resting: bool,
     /// Life and stamina a second from the regeneration effects of food.
     regeneration: [f32; 2],
     /// Running, which spends stamina.
@@ -134,7 +133,9 @@ fn advance(settings: &VitalsSettings, maxima: &[f32; COUNT], vitals: &mut Vitals
     if values[RADIATION] <= 0.0 {
         values[LIFE] -= settings.no_resistance_life_per_second * seconds;
     }
-    if passing.resting && values[FOOD] >= settings.rest_needs_food {
+    // Stamina comes back the whole time the character is fed: only running and
+    // casting spend it, as the original did (ticket #17).
+    if values[FOOD] >= settings.rest_needs_food {
         values[STAMINA] += settings.rest_stamina_per_minute * minutes;
     }
     values[STAMINA] += passing.sitting * seconds;
@@ -235,7 +236,6 @@ pub async fn tick(session: &mut Session) -> Result<()> {
         seconds,
         radiation: felt(levels[0], radiation),
         aggression: felt(levels[1], aggression),
-        resting: player.last_active.elapsed().as_secs_f32() >= settings.vitals.rest_after_seconds,
         regeneration: effects::regeneration(&player.data),
         running: player.running,
         sitting: if player.sitting { chair_rest(&conn.world, &player.data) } else { 0.0 },
@@ -280,14 +280,7 @@ pub async fn send(conn: &Conn, player: &Player) -> Result<()> {
     conn.send(msg::VITALS, w.finish()).await
 }
 
-/// The client asks about bites over and over while the bait is in the water,
-/// so this interrupts resting but costs nothing.
-pub fn keep_busy(player: &mut Player) {
-    player.last_active = Instant::now();
-}
-
 pub fn tire(player: &mut Player, amount: f32) {
-    keep_busy(player);
     if let Some(vitals) = player.data.vitals.as_mut() {
         vitals.values[STAMINA] = (vitals.values[STAMINA] - amount).max(0.0);
     }
@@ -468,7 +461,6 @@ mod tests {
             no_water_life_per_second: 0.2,
             no_resistance_life_per_second: 0.1,
             rest_stamina_per_minute: 6.0,
-            rest_after_seconds: 30.0,
             rest_needs_food: 30.0,
             run_stamina_per_second: 1.0,
             run_needs_stamina: 5.0,
@@ -496,9 +488,9 @@ mod tests {
         Vitals { values, work_points: 0.0 }
     }
 
-    fn after_a_minute(start: [f32; COUNT], radiation: f32, resting: bool) -> Vitals {
+    fn after_a_minute(start: [f32; COUNT], radiation: f32) -> Vitals {
         let mut vitals = vitals(start);
-        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation, aggression: 0.0, resting, regeneration: [0.0; 2], running: false, sitting: 0.0 });
+        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation, aggression: 0.0, regeneration: [0.0; 2], running: false, sitting: 0.0 });
         vitals
     }
 
@@ -508,7 +500,6 @@ mod tests {
             seconds: 60.0,
             radiation: 0.0,
             aggression: 0.0,
-            resting: false,
             regeneration: [0.0; 2],
             running,
             sitting,
@@ -517,48 +508,52 @@ mod tests {
         vitals
     }
 
-    /// Ticket #17: running spent nothing and a chair gave nothing back.
+    /// Ticket #17: running spent nothing and a chair gave nothing back. Set out
+    /// hungry, so that the rest of the minute adds nothing on top.
     #[test]
     fn running_spends_stamina_and_a_chair_gives_it_back() {
         // A second a point: a minute of running takes sixty.
-        assert_eq!(after_a_minute_of([100.0, 100.0, 50.0, 100.0, 100.0], true, 0.0).values[STAMINA], 40.0);
+        assert_eq!(after_a_minute_of([100.0, 100.0, 50.0, 20.0, 100.0], true, 0.0).values[STAMINA], 40.0);
         // The client stops the run at five left, so the server stops there too.
-        assert_eq!(after_a_minute_of([100.0, 20.0, 50.0, 100.0, 100.0], true, 0.0).values[STAMINA], 5.0);
+        assert_eq!(after_a_minute_of([100.0, 20.0, 50.0, 20.0, 100.0], true, 0.0).values[STAMINA], 5.0);
         // Below it already, running takes nothing more.
-        assert_eq!(after_a_minute_of([100.0, 2.0, 50.0, 100.0, 100.0], true, 0.0).values[STAMINA], 2.0);
+        assert_eq!(after_a_minute_of([100.0, 2.0, 50.0, 20.0, 100.0], true, 0.0).values[STAMINA], 2.0);
         // «Простой стул» gives one a second, and no higher than the top.
-        assert_eq!(after_a_minute_of([100.0, 10.0, 50.0, 100.0, 100.0], false, 1.0).values[STAMINA], 70.0);
-        assert_eq!(after_a_minute_of([100.0, 90.0, 50.0, 100.0, 100.0], false, 1.0).values[STAMINA], LIMITS[STAMINA]);
+        assert_eq!(after_a_minute_of([100.0, 10.0, 50.0, 20.0, 100.0], false, 1.0).values[STAMINA], 70.0);
+        assert_eq!(after_a_minute_of([100.0, 90.0, 50.0, 20.0, 100.0], false, 1.0).values[STAMINA], LIMITS[STAMINA]);
     }
 
     #[test]
     fn food_and_water_run_down_and_work_points_grow() {
-        let result = after_a_minute([100.0, 50.0, 100.0, 100.0, 100.0], 0.0, false);
-        assert_eq!(result.values, [100.0, 50.0, 100.0, 99.0, 99.0]);
+        let result = after_a_minute([100.0, 50.0, 100.0, 100.0, 100.0], 0.0);
+        assert_eq!(result.values, [100.0, 56.0, 100.0, 99.0, 99.0]);
         assert_eq!(result.work_points, 10.0);
     }
 
     #[test]
     fn without_food_water_goes_three_times_faster() {
-        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 0.0, 100.0], 0.0, false).values[WATER], 97.0);
+        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 0.0, 100.0], 0.0).values[WATER], 97.0);
     }
 
     #[test]
     fn without_water_life_drains() {
-        let result = after_a_minute([100.0, 50.0, 100.0, 100.0, 0.0], 0.0, false);
+        let result = after_a_minute([100.0, 50.0, 100.0, 100.0, 0.0], 0.0);
         assert!((result.values[LIFE] - 88.0).abs() < 0.001);
     }
 
     #[test]
     fn life_runs_out_at_zero() {
-        assert_eq!(after_a_minute([2.0, 50.0, 100.0, 100.0, 0.0], 0.0, false).values[LIFE], 0.0);
+        assert_eq!(after_a_minute([2.0, 50.0, 100.0, 100.0, 0.0], 0.0).values[LIFE], 0.0);
     }
 
+    /// Ticket #17: stamina used to come back only after half a minute of doing
+    /// nothing at all, and the bite poll counted as doing something, so fishing
+    /// never rested. It comes back the whole time now — as long as there is food
+    /// in the character.
     #[test]
-    fn resting_needs_enough_food() {
-        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 80.0, 100.0], 0.0, true).values[STAMINA], 56.0);
-        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 20.0, 100.0], 0.0, true).values[STAMINA], 50.0);
-        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 80.0, 100.0], 0.0, false).values[STAMINA], 50.0);
+    fn stamina_comes_back_while_the_character_is_fed() {
+        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 80.0, 100.0], 0.0).values[STAMINA], 56.0);
+        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 20.0, 100.0], 0.0).values[STAMINA], 50.0);
     }
 
     #[test]
@@ -572,13 +567,13 @@ mod tests {
     #[test]
     fn the_environment_makes_one_hungry_and_thirsty() {
         let mut vitals = vitals([100.0; COUNT]);
-        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation: 0.0, aggression: 100.0, resting: false, regeneration: [0.0; 2], running: false, sitting: 0.0 });
+        advance(&settings(), &LIMITS, &mut vitals, &Passing { seconds: 60.0, radiation: 0.0, aggression: 100.0, regeneration: [0.0; 2], running: false, sitting: 0.0 });
         assert_eq!((vitals.values[FOOD], vitals.values[WATER]), (98.0, 98.0));
     }
 
     #[test]
     fn radiation_wears_down_resistance() {
-        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 100.0, 100.0], 20.0, false).values[RADIATION], 98.0);
+        assert_eq!(after_a_minute([100.0, 50.0, 100.0, 100.0, 100.0], 20.0).values[RADIATION], 98.0);
     }
 
     #[test]

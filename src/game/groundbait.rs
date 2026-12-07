@@ -24,7 +24,7 @@
 
 use anyhow::Result;
 
-use super::{Outcome, Session, active, chat, inventory, klevprop, travel, vitals};
+use super::{Outcome, Session, active, chat, inventory, klevprop, travel};
 use crate::afc::{AfcMessage, AfcWriter};
 use crate::config::{Catalog, GroundbaitSettings};
 use crate::messages as msg;
@@ -122,7 +122,6 @@ pub async fn thrown(session: &mut Session, message: &AfcMessage) -> Result<Outco
     let player = active(&mut session.player)?;
     let conn = &session.conn;
     let settings = &conn.world.settings.groundbait;
-    vitals::keep_busy(player);
 
     let Some(mix) = player.data.items.iter().find(|item| item.id == mix_id).map(|item| item.template) else {
         conn.log(&format!("   1112: character has no item {mix_id}"));

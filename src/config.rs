@@ -289,7 +289,6 @@ pub struct VitalsSettings {
     pub no_water_life_per_second: f32,
     pub no_resistance_life_per_second: f32,
     pub rest_stamina_per_minute: f32,
-    pub rest_after_seconds: f32,
     pub rest_needs_food: f32,
     /// Stamina a second spent while running, and the point at which the
     /// client stops the run by itself (both invented but for the floor, which

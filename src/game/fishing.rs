@@ -473,20 +473,21 @@ fn hooked<'a>(
 ///
 /// Reply case 1120: bool bite. false is followed by float chance; true by the
 /// fields of `Fisherman.klevAction`.
-/// Case 1006, the client telling the others what the character is doing. The
-/// header carries, after the character and the kind: the place, the way they
-/// face, whether they are walking, where they are walking to, whether they are
-/// running, how fast, and whether they are sitting on a chair. The server has
-/// no use for the places, but the last three say what the body is doing, and
-/// that is what the stamina scale runs on. Nothing is sent back: the client
-/// expects no answer.
+/// The header the client puts in front of both 1005 and 1006, telling what the
+/// character is doing: after the character and the kind come the place, the way
+/// they face, whether they are walking, where they are walking to, whether they
+/// are **running**, how fast, and whether they are **sitting on a chair**. The
+/// server has no use for the places; the body is what the stamina scale runs
+/// on. 1006 only goes out when something happens, so the running and sitting
+/// flags are read off 1005 as well, which the client sends every few seconds
+/// whatever the character is up to (ticket #17). Nothing is sent back.
 pub async fn stance(session: &mut Session, message: &AfcMessage) -> Result<Outcome> {
     const VECTOR: usize = 24;
     let mut r = message.reader();
     r.int64()?;
     r.byte()?;
     r.skip(VECTOR * 2)?;
-    let walking = r.boolean()?;
+    r.boolean()?;
     r.skip(VECTOR)?;
     let running = r.boolean()?;
     r.single()?;
@@ -495,10 +496,6 @@ pub async fn stance(session: &mut Session, message: &AfcMessage) -> Result<Outco
     let player = active(&mut session.player)?;
     player.running = running;
     player.sitting = sitting;
-    // Walking is what breaks a rest; waiting for a bite does not.
-    if walking || running {
-        vitals::keep_busy(player);
-    }
     Ok(Outcome::Unanswered)
 }
 
@@ -880,8 +877,10 @@ mod tests {
         assert_eq!(stamina(&game), full - 25.0);
     }
 
-    /// Ticket #17: 1006 is how the server hears that the character is running
-    /// or has sat down on a chair, and the stamina scale runs on both.
+    /// Ticket #17: this header is how the server hears that the character is
+    /// running or has sat down on a chair, and the stamina scale runs on both.
+    /// 1006 carries it when something happens; 1005 every few seconds, which is
+    /// what makes sitting down on a chair reach the server at all.
     #[tokio::test]
     async fn the_client_says_whether_the_character_runs_or_sits() {
         let mut game = Probe::new().await;
@@ -911,6 +910,13 @@ mod tests {
         assert_eq!(doing(&game), (false, true));
         game.client(msg::PLAYER_ACTION, action(false, false, false)).await;
         assert_eq!(doing(&game), (false, false));
+
+        // The same header in front of the regular 1005, where sitting down on a
+        // chair is the only thing that ever reaches the server.
+        game.client(msg::USER_STATE, action(false, false, true)).await;
+        assert_eq!(doing(&game), (false, true));
+        game.client(msg::USER_STATE, action(false, true, false)).await;
+        assert_eq!(doing(&game), (true, false));
     }
 
     /// A bottom rig hangs up to three baits, and the fish takes whichever it
