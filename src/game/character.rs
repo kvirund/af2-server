@@ -225,8 +225,8 @@ pub async fn go_to_game(session: &mut Session, message: &AfcMessage) -> Result<O
         session.conn.log("   took the character over from another connection");
     }
     let player = session.player.insert(Player::new(data));
-    let (progression, level) = (&world.settings.progression, player.data.level);
-    player.data.vitals.get_or_insert_with(|| vitals::full(progression, level));
+    let level = player.data.level;
+    player.data.vitals.get_or_insert_with(|| vitals::full(&world.settings, level));
     if death::is_dead(&player.data) {
         death::revive(&world.settings, &world.catalog, &mut player.data);
         session.conn.log("   left the game dead: back to life without a second loss");
@@ -326,7 +326,7 @@ async fn send_details(conn: &Conn, player: &Player, message_id: i32) -> Result<(
     // int maximum. Writing the maximum first shifted every maximum one scale
     // along and left water with a maximum of 0: an empty bar that never filled.
     w.int32(0);
-    let current = character.vitals.clone().unwrap_or_else(|| vitals::full(progression, character.level));
+    let current = character.vitals.clone().unwrap_or_else(|| vitals::full(settings, character.level));
     let maxima = vitals::for_client(vitals::limits(settings, &conn.world.catalog, character));
     for (max, value) in maxima.iter().zip(vitals::for_client(current.values)) {
         w.single(value).int32(*max as i32);
@@ -564,6 +564,26 @@ mod tests {
         assert!(after.values.iter().zip(half).all(|(now, was)| *now > was));
         assert_eq!(after.work_points, 7.0);
         game.session.player = Some(player);
+    }
+
+    /// Ticket #17: a new character started with no work points at all, so the
+    /// first craft was hours of standing around away.
+    #[tokio::test]
+    async fn a_new_character_starts_with_a_full_purse_of_work_points() {
+        let mut game = Probe::new().await;
+        game.enter(CharacterData { level: 1, base: 1, ..Default::default() }).await;
+        let most = game.session.conn.world.settings.vitals.max_work_points;
+        assert!(most > 0.0);
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(player.data.vitals.as_ref().expect("scales").work_points, most);
+
+        // A character who has been in the game before keeps what they spent.
+        let mut game = Probe::new().await;
+        let spent = crate::storage::Vitals { values: [50.0; 5], work_points: 5.0 };
+        let data = CharacterData { level: 1, base: 1, vitals: Some(spent), ..Default::default() };
+        game.enter(data).await;
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(player.data.vitals.as_ref().expect("scales").work_points, 5.0);
     }
 
     /// Ticket #16: the three lines under the attributes — «Получение опыта»,

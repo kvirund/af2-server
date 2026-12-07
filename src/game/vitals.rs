@@ -70,8 +70,12 @@ pub fn limits(settings: &Settings, catalog: &crate::config::Catalog, character: 
     limits
 }
 
-pub fn full(progression: &ProgressionSettings, level: i32) -> Vitals {
-    Vitals { values: maxima(progression, level), work_points: 0.0 }
+/// A character who has never been in the game: every scale at its top and a
+/// full purse of work points, as a new character starts in the original
+/// (ticket #17). Work points come back by themselves, so only the very first
+/// time needs them given.
+pub fn full(settings: &Settings, level: i32) -> Vitals {
+    Vitals { values: maxima(&settings.progression, level), work_points: settings.vitals.max_work_points }
 }
 
 /// Puts every scale back to its top, work points aside: what a new level does.
