@@ -12,10 +12,9 @@ use super::scripts::Action;
 use crate::afc::AfcWriter;
 use crate::messages as msg;
 
-/// «Параметры»: its level and its four sub-skills' are what the reset course
-/// gives back.
-const PARAMETERS: i32 = 500;
-/// The quest value that adds to the skills limit (`gu.nav_point`).
+/// Free attribute points an implant has given, on top of what the levels gave
+/// (`gu.nav_point`). «Образец довоенных технологий. При использовании даёт 3
+/// свободных очка параметров» — the description of «Имплант-III» (ticket #19).
 pub const PARAMETER_POINTS: &str = "nav_point";
 
 /// An item to give: template, pieces, param, and whether the client should
@@ -102,14 +101,15 @@ async fn run(conn: &Conn, player: &mut Player, action: &Action) -> Result<Option
         Action::ParameterPoints(points) => {
             *player.data.quest_values.entry(PARAMETER_POINTS.into()).or_insert(0) += points;
             conn.save(player).await?;
-            perks::send(conn, player).await?;
-            Some(format!("+{points} к пределу навыков"))
+            character::send_update(conn, player).await?;
+            Some(format!("+{points} к свободным очкам параметров"))
         }
         Action::ResetParameters => {
-            let returned = reset_parameters(&world.settings.skill_tree, &mut player.data);
+            let returned = perks::reset_points(&mut player.data);
             conn.save(player).await?;
-            perks::send(conn, player).await?;
-            Some(format!("параметры сброшены, возвращено {returned} ур."))
+            character::send_update(conn, player).await?;
+            let free = perks::free_points(&world.settings.attributes, &player.data);
+            Some(format!("параметры сброшены, возвращено {returned} оч., свободных очков теперь {free}"))
         }
         Action::Travel { base, location, timed } => {
             if *timed {
@@ -130,20 +130,6 @@ async fn run(conn: &Conn, player: &mut Player, action: &Action) -> Result<Option
         }
     };
     Ok(done)
-}
-
-/// Sets «Параметры» back to level 1 and its sub-skills to 0. Returns the
-/// levels freed under the limit.
-fn reset_parameters(tree: &crate::config::SkillTree, character: &mut crate::storage::CharacterData) -> i32 {
-    let mut freed = 0;
-    let children: Vec<i32> = tree.children(PARAMETERS).map(|node| node.id).collect();
-    for (perk, skill) in character.skills.iter_mut() {
-        let start = if *perk == PARAMETERS { 1 } else if children.contains(perk) { 0 } else { continue };
-        freed += (skill.level - start).max(0);
-        skill.level = skill.level.min(start);
-        skill.experience = 0.0;
-    }
-    freed
 }
 
 /// Client 275 for an item with a use script. `None` when it has none.
@@ -217,8 +203,8 @@ pub async fn open(conn: &Conn, player: &mut Player, id: i64, template: i32) -> R
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{SkillNode, SkillTree};
-    use crate::storage::{CharacterData, Skill};
+    use crate::config::CatalogItem;
+    use crate::storage::CharacterData;
     use scripts::Choice;
 
     #[test]
@@ -237,17 +223,63 @@ mod tests {
         assert_eq!(gifts(&pick, &mut || rolls.next().unwrap()), vec![(1309, 1, 78, true)]);
     }
 
-    #[test]
-    fn the_reset_frees_the_parameters() {
-        let node = |id, parent| SkillNode { id, parent, effect: [1.0, 0.0, 0.0], cost: [100.0, 100.0, 0.0] };
-        let tree = SkillTree::new(vec![node(500, 0), node(510, 500), node(520, 500), node(100, 0)]);
-        let mut character = CharacterData::default();
-        for (perk, level) in [(500, 3), (510, 2), (520, 0), (100, 4)] {
-            character.skills.insert(perk, Skill { level, experience: 10.0 });
-        }
-        assert_eq!(reset_parameters(&tree, &mut character), 4);
-        assert_eq!(character.skills[&500].level, 1);
-        assert_eq!(character.skills[&510].level, 0);
-        assert_eq!(character.skills[&100].level, 4);
+    /// Tickets #19 and #20, the two halves of one misreading. «Имплант-III»
+    /// says «даёт 3 свободных очка параметров», and the course that resets
+    /// «параметры» takes the points back out of the four attributes of the
+    /// card. The implant used to raise the skills limit instead, and the reset
+    /// wiped the «Параметры» branch of the skill tree, leaving the card alone.
+    #[tokio::test]
+    async fn an_implant_gives_points_and_the_course_takes_them_back() {
+        const USABLE: i32 = 30;
+        let (implant, course) = (1424, 1407);
+        let item = |id: i32, script: &str| CatalogItem {
+            id,
+            kind: USABLE,
+            durability: 1.0,
+            stacks: true,
+            max_count: 99,
+            xml: format!("<base><useScript>{script}</useScript></base>"),
+            ..Default::default()
+        };
+        let catalog = vec![
+            item(implant, "do  local ppt=3;  gu.nav_point=gu.nav_point+ppt;  gu:store();end;"),
+            item(course, "do gu:resetParametrs();end;"),
+        ];
+        let mut game = crate::game::probe::Probe::with_catalog(catalog).await;
+        let piece = |id: i64, template: i32| crate::storage::ItemEntry {
+            id,
+            bag: 1,
+            cell: (id - 1) as i32,
+            count: 1,
+            durability: 1.0,
+            template,
+            ..Default::default()
+        };
+        // Level 10 gives eighteen points, and ten of them went into luck.
+        let mut character = CharacterData { level: 10, items: vec![piece(1, implant), piece(2, course)], ..Default::default() };
+        character.quest_values.insert("param_3".into(), 10);
+        character.skills.insert(500, crate::storage::Skill { level: 3, experience: 10.0 });
+        game.enter(character).await;
+
+        let world = game.session.conn.world.clone();
+        let free = |game: &crate::game::probe::Probe| {
+            let player = game.session.player.as_ref().expect("in the game");
+            perks::free_points(&world.settings.attributes, &player.data)
+        };
+        assert_eq!(free(&game), 8, "eighteen earned, ten in luck");
+
+        let use_item = |id: i64| {
+            let mut w = AfcWriter::new();
+            w.int64(id);
+            w.finish()
+        };
+        assert_eq!(game.client(msg::COURSE_STUDY, use_item(1)).await, Outcome::Answered);
+        assert_eq!(free(&game), 11, "the implant gives three free points");
+
+        assert_eq!(game.client(msg::COURSE_STUDY, use_item(2)).await, Outcome::Answered);
+        assert_eq!(free(&game), 21, "the course takes the ten back out of luck");
+        let player = game.session.player.as_ref().expect("in the game");
+        assert_eq!(perks::points_in(&player.data, 3), 0, "luck stands at its base again");
+        assert_eq!(player.data.skills[&500].level, 3, "the skill tree is not what the course resets");
     }
 }

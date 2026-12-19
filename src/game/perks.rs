@@ -102,11 +102,12 @@ fn spent_on(settings: &AttributeSettings, points: i32) -> i32 {
     (0..points.max(0)).map(|step| step_cost(settings, BASE_ATTRIBUTE + step)).sum()
 }
 
-/// Points the character has left to put anywhere: what the levels gave, less
-/// what the four attributes already took. Levels give on reaching them, so the
-/// first one gives nothing.
+/// Points the character has left to put anywhere: what the levels and the
+/// implants gave, less what the four attributes already took. Levels give on
+/// reaching them, so the first one gives nothing.
 pub fn free_points(settings: &AttributeSettings, character: &CharacterData) -> i32 {
-    let earned = settings.points_per_level * (character.level - 1).max(0);
+    let implants = character.quest_values.get(super::packages::PARAMETER_POINTS).copied().unwrap_or(0);
+    let earned = settings.points_per_level * (character.level - 1).max(0) + implants.max(0);
     let spent: i32 = (1..=ATTRIBUTE_COUNT).map(|attribute| spent_on(settings, points_in(character, attribute))).sum();
     (earned - spent).max(0)
 }

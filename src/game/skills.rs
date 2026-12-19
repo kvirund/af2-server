@@ -34,10 +34,11 @@ pub fn used(character: &CharacterData) -> i32 {
     character.skills.values().map(|skill| skill.level).sum()
 }
 
-/// All levels together; implants add to it (`nav_point`).
+/// How many levels of skills a character may hold at once. Implants do not
+/// raise it: they give free attribute points, which is what their description
+/// says (ticket #19).
 pub fn limit(settings: &SkillSettings, character: &CharacterData) -> i32 {
-    let implants = character.quest_values.get(packages::PARAMETER_POINTS).copied().unwrap_or(0);
-    settings.limit_base + settings.limit_per_level * character.level + implants
+    settings.limit_base + settings.limit_per_level * character.level
 }
 
 /// Puts a skill on study, or says why not with the client's own words.
@@ -198,6 +199,9 @@ pub async fn study_course(session: &mut Session, message: &AfcMessage) -> Result
     if let Some(outcome) = packages::open(conn, player, id, template).await? {
         return Ok(outcome);
     }
+    // The course the terminal gives away carries a use script of its own
+    // (`resetParametrs`), so `packages::open` above has usually done the work
+    // already; this stands for a catalogue without that script.
     // «Курс сброса параметров» names no skill: it takes the points back out of
     // the four attributes instead, to be put somewhere else. The terminal gives
     // one away at level 25, and the game sells more («всегда вы можете купить
